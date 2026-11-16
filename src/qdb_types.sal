@@ -1,3 +1,5 @@
+import "qdb_float_format.sal"
+
 # Numeric column type tags from QuestDB OSS 10.1.0 (ColumnType).
 # Keep these values aligned with crates/qdb-types/src/lib.rs in questdb-rust.
 
@@ -128,7 +130,35 @@ fn format_date_millis(value: Int) -> String ! alloc
 
 fn format_timestamp_micros(value: Int) -> String ! alloc
     parts = split_subseconds(value, 1000000)
-    parts.date + "." + pad_decimal(parts.fraction, 6) + "Z"
+    seconds = floor_div(value, 1000000)
+    days = floor_div(seconds, 86400)
+    civil = civil_from_unix_days(days)
+    shifted_micros = value - LONG_NULL
+    if value >= 0
+        shifted_micros = LONG_NULL + value
+    shifted_day = floor_div(shifted_micros, 86400000000) + 1
+    if timestamp_year_clamps(civil.year) && shifted_day >= 1 && shifted_day <= 31
+        time_start = parts.date.index_of("T") + 1
+        time = parts.date.slice(time_start, parts.date.len())
+        format_year(civil.year) + "-01-" + pad_decimal(shifted_day, 2) + "T" + time + "." + pad_decimal(parts.fraction, 6) + "Z"
+    else
+        parts.date + "." + pad_decimal(parts.fraction, 6) + "Z"
+
+fn timestamp_year_clamps(year: Int) -> Bool
+    leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    leap_years = year / 100
+    if year < 0
+        leap_years = ((year + 3) >> 2) - leap_years + ((leap_years + 3) >> 2) - 1
+    else
+        leap_years = (year >> 2) - leap_years + (leap_years >> 2)
+        if leap
+            leap_years = leap_years - 1
+    days = year * 365 + leap_years - 719527
+    wrap_threshold = LONG_NULL / 86400000000
+    if days < wrap_threshold
+        true
+    else
+        false
 
 fn parse_digits(text: &String, start: Int, end: Int) -> ParsedNumber
     if start < 0 || end > text.len() || start >= end
@@ -285,6 +315,32 @@ fn f64_bits_to_float(bits: Int) -> Float
     else
         significand = (fraction + 4503599627370496).to_float()
         sign * significand * power_of_two((exponent - 1075).to_float())
+
+fn format_float(value: Float) -> String ! alloc
+    FloatDecimal.format(value)
+
+fn scalar_to_string(value: &Scalar) -> String ! alloc
+    match value
+        Null => d"NULL"
+        Boolean(boolean) =>
+            if boolean
+                d"true"
+            else
+                d"false"
+        Byte(number) => number.to_str()
+        Short(number) => number.to_str()
+        Char(code) =>
+            if code == 0
+                d""
+            else
+                String.from_char(code)
+        IntValue(number) => number.to_str()
+        Long(number) => number.to_str()
+        Float32(number) => format_float(number)
+        Double(number) => format_float(number)
+        Date(number) => format_date_millis(number)
+        Timestamp(number) => format_timestamp_micros(number)
+        Text(text) => text.dup()
 
 fn type_tag(column_type: Int) -> Int
     if column_type < 0

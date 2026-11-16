@@ -1,0 +1,155 @@
+struct FloatDecimal
+    digits: String
+    exponent: Int
+    negative: Bool
+    valid: Bool
+
+static FloatDecimal.format(value: Float) -> String ! alloc
+    text = value.to_str()
+    if text.eq(d"nan") != 0 || text.eq(d"-nan") != 0 || text.eq(d"inf") != 0 || text.eq(d"-inf") != 0
+        return d"NULL"
+    if text.eq(d"0") != 0
+        return d"0.0"
+    if text.eq(d"-0") != 0
+        return d"-0.0"
+    decimal = FloatDecimal.parse(&text)
+    if !decimal.valid
+        return text
+    target_bits = str_to_f64_bits(&text)
+    digits_count = decimal.digits.len()
+    significant_digits = 1
+    shortest = d""
+    while significant_digits <= digits_count && shortest.len() == 0
+        prefix = decimal.digits.slice(0, significant_digits)
+        scale = decimal.exponent - significant_digits + 1
+        round_up = significant_digits < digits_count && decimal.digits.char(significant_digits) >= 53
+        if round_up
+            rounded = FloatDecimal.increment(&prefix)
+            rounded_candidate = decimal.candidate(&rounded, scale)
+            if str_to_f64_bits(&rounded_candidate) == target_bits
+                shortest = decimal.render(&rounded, scale)
+        if shortest.len() == 0
+            candidate = decimal.candidate(&prefix, scale)
+            if str_to_f64_bits(&candidate) == target_bits
+                shortest = decimal.render(&prefix, scale)
+        significant_digits = significant_digits + 1
+    if shortest.len() == 0
+        scale = decimal.exponent - digits_count + 1
+        decimal.render(&decimal.digits, scale)
+    else
+        shortest
+
+static FloatDecimal.parse(text: &String) -> FloatDecimal ! alloc
+    start = 0
+    negative = false
+    if text.len() > 0 && text.char(0) == 45
+        start = 1
+        negative = true
+    exponent_position = text.index_of("e")
+    if exponent_position < 0
+        exponent_position = text.index_of("E")
+    mantissa_end = text.len()
+    exponent = 0
+    if exponent_position >= 0
+        mantissa_end = exponent_position
+        exponent_start = exponent_position + 1
+        exponent_negative = false
+        if exponent_start < text.len() && text.char(exponent_start) == 45
+            exponent_negative = true
+            exponent_start = exponent_start + 1
+        elsif exponent_start < text.len() && text.char(exponent_start) == 43
+            exponent_start = exponent_start + 1
+        if exponent_start >= text.len()
+            return FloatDecimal(d"", 0, negative, false)
+        while exponent_start < text.len()
+            digit = text.char(exponent_start) - 48
+            if digit < 0 || digit > 9 || exponent > 1000
+                return FloatDecimal(d"", 0, negative, false)
+            exponent = exponent * 10 + digit
+            exponent_start = exponent_start + 1
+        if exponent_negative
+            exponent = 0 - exponent
+    dot_position = text.index_of(".")
+    if dot_position < 0 || dot_position >= mantissa_end
+        dot_position = mantissa_end
+    integer_digits = dot_position - start
+    raw_digits = d""
+    first_nonzero = -1
+    index = start
+    while index < mantissa_end
+        character = text.char(index)
+        if character != 46
+            if first_nonzero < 0 && character != 48
+                first_nonzero = raw_digits.len()
+            raw_digits = raw_digits + String.from_char(character)
+        index = index + 1
+    if first_nonzero < 0 || raw_digits.len() == 0
+        return FloatDecimal(d"", 0, negative, false)
+    digits = raw_digits.slice(first_nonzero, raw_digits.len())
+    leading_exponent = exponent + integer_digits - first_nonzero - 1
+    FloatDecimal(digits, leading_exponent, negative, true)
+
+method FloatDecimal.candidate(&self, digits: &String, scale: Int) -> String ! alloc
+    sign = d""
+    if self.negative
+        sign = d"-"
+    sign + digits.clone() + "e" + scale.to_str()
+
+static FloatDecimal.increment(digits: &String) -> String ! alloc
+    position = digits.len() - 1
+    while position >= 0 && digits.char(position) == 57
+        position = position - 1
+    if position < 0
+        zeros = d""
+        index = 0
+        while index < digits.len()
+            zeros = zeros + "0"
+            index = index + 1
+        return "1" + zeros
+    prefix = digits.slice(0, position)
+    incremented = String.from_char(digits.char(position) + 1)
+    suffix = d""
+    index = position + 1
+    while index < digits.len()
+        suffix = suffix + "0"
+        index = index + 1
+    prefix + incremented + suffix
+
+method FloatDecimal.render(&self, digits: &String, initial_scale: Int) -> String ! alloc
+    normalized = digits.clone()
+    scale = initial_scale
+    while normalized.len() > 1 && normalized.char(normalized.len() - 1) == 48
+        normalized = normalized.slice(0, normalized.len() - 1)
+        scale = scale + 1
+    exponent = scale + normalized.len() - 1
+    sign = d""
+    if self.negative
+        sign = d"-"
+    wide_integer = scale >= 0 && exponent + 1 >= 17
+    small_fraction = exponent < -4
+    if wide_integer || small_fraction
+        mantissa = normalized.slice(0, 1)
+        if normalized.len() > 1
+            mantissa = mantissa + "." + normalized.slice(1, normalized.len())
+        exponent_sign = "+"
+        exponent_value = exponent
+        if exponent < 0
+            exponent_sign = "-"
+            exponent_value = 0 - exponent
+        return sign + mantissa + "e" + exponent_sign + exponent_value.to_str()
+    decimal_position = normalized.len() + scale
+    if decimal_position <= 0
+        zeros = d""
+        index = 0
+        while index < 0 - decimal_position
+            zeros = zeros + "0"
+            index = index + 1
+        return sign + "0." + zeros + normalized
+    if decimal_position >= normalized.len()
+        zeros = d""
+        index = normalized.len()
+        while index < decimal_position
+            zeros = zeros + "0"
+            index = index + 1
+        return sign + normalized + zeros + ".0"
+    sign + normalized.slice(0, decimal_position) + "." + normalized.slice(decimal_position, normalized.len())

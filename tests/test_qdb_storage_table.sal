@@ -1,0 +1,52 @@
+import "../src/qdb_types.sal"
+import "../src/qdb_storage_table.sal"
+
+fn main() -> Int ! io, alloc
+    match open_table(&d"tests/fixtures/h1", &d"sensors")
+        TableError(_) => 1
+        TableOk(table) =>
+            if table.row_count != 4
+                2
+            elsif table.meta.columns.len() != 13
+                3
+            elsif table.columns.len() != 13
+                4
+            else
+                timestamp_column = table.columns.get(table_column_index(&table, &d"ts"))
+                match timestamp_column.get(0)
+                    Timestamp(value) =>
+                        if value != 1577934245000000
+                            5
+                        else
+                            expected = d"ts\tid\tflags\treading\tscore\tok\tcode\tb\tch\tnote\tlocation\ttag\tday\n2020-01-02T03:04:05.000000Z\t1\t10\t1.5\t1.25\ttrue\t7\t3\tA\talpha\tmadrid\tv1\t2020-01-02T00:00:00.000Z\n2020-01-02T03:04:06.000000Z\t2\tNULL\tNULL\tNULL\tfalse\t0\t0\t\tNULL\tNULL\tNULL\tNULL\n2020-01-02T03:04:07.000000Z\tNULL\t0\t0.0\t0.0\ttrue\t-32768\t-128\tβ\t\tmadrid\théllo\t1970-01-01T00:00:00.000Z\n2020-01-02T03:04:08.000000Z\t-1\t42\t-0.0\t-1.5\tfalse\t1\t1\t東\tβeta\t東京\t0123456789ABCDEF\t2020-06-15T12:30:00.000Z\n"
+                            actual = render_table_tsv(&table)
+                            if actual.eq(&expected) == 0
+                                6
+                            else
+                                id_column = table.columns.get(table_column_index(&table, &d"id"))
+                                if !scalar_is_null(id_column.get(2))
+                                    7
+                                else
+                                    note_column = table.columns.get(table_column_index(&table, &d"note"))
+                                    match note_column.get(0)
+                                        Text(value) =>
+                                            if value.eq(&d"alpha") == 0
+                                                8
+                                            else
+                                                location_column = table.columns.get(table_column_index(&table, &d"location"))
+                                                match location_column.get(3)
+                                                    Text(city) =>
+                                                        if city.eq(&d"東京") == 0
+                                                            9
+                                                        else
+                                                            tag_column = table.columns.get(table_column_index(&table, &d"tag"))
+                                                            match tag_column.get(2)
+                                                                Text(tag) =>
+                                                                    if tag.eq(&d"héllo") == 0
+                                                                        10
+                                                                    else
+                                                                        0
+                                                                _ => 11
+                                                    _ => 12
+                                        _ => 13
+                    _ => 13

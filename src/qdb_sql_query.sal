@@ -1,0 +1,1785 @@
+import "qdb_types.sal"
+import "qdb_storage_table.sal"
+import "qdb_float32_cast.sal"
+
+struct SqlQuery
+    table_name: String
+    columns: List[String]
+    column_labels: List[String]
+    column_other_names: List[String]
+    column_is_bitand: List[Bool]
+    column_is_bitor: List[Bool]
+    column_is_bitxor: List[Bool]
+    column_is_column_neq: List[Bool]
+    column_is_string_cast: List[Bool]
+    column_is_long_cast: List[Bool]
+    column_is_int_cast: List[Bool]
+    column_is_double_cast: List[Bool]
+    column_is_float_cast: List[Bool]
+    column_arithmetic_literals: List[Scalar]
+    column_has_arithmetic: List[Bool]
+    column_is_subtraction: List[Bool]
+    column_is_multiplication: List[Bool]
+    column_is_division: List[Bool]
+    column_is_modulo: List[Bool]
+    select_all: Bool
+    filters: List[SqlFilter]
+    filter_program: List[Int]
+    has_filter: Bool
+    order_columns: List[String]
+    order_descending: List[Bool]
+    has_order: Bool
+    limit_lo: Int
+    limit_hi: Int
+    has_limit: Bool
+
+enum SqlFilter
+    SqlCompareFilter(String, Scalar, SqlCmpOp)
+    SqlInFilter(String, List[Scalar], Bool)
+    SqlIsNullFilter(String, Bool)
+    SqlBooleanFilter(String)
+    SqlBooleanConstant(Bool)
+
+enum SqlCmpOp
+    SqlEq
+    SqlNotEq
+    SqlLt
+    SqlGt
+    SqlLtEq
+    SqlGtEq
+
+enum SqlOrder
+    SqlLess
+    SqlEqual
+    SqlGreater
+
+enum SqlQueryParseResult
+    SqlQueryParsed(SqlQuery)
+    SqlQueryParseError(Error)
+
+enum SqlQueryRunResult
+    SqlQueryOutput(String)
+    SqlQueryRunError(Error)
+
+enum SqlLimitIntegerResult
+    SqlLimitInteger(Int)
+    SqlLimitIntegerError(Error)
+
+static SqlQuery.parse(sql: &String) -> SqlQueryParseResult ! alloc
+    position = 0
+    skip_sql_space(sql, &mut position)
+    if !sql_keyword_at(sql, position, &d"select")
+        return SqlQueryParseError(error_new(d"unsupported: expected SELECT"))
+    position = position + 6
+    skip_sql_space(sql, &mut position)
+    select_all = false
+    columns = List.new[String]()
+    column_labels = List.new[String]()
+    column_other_names = List.new[String]()
+    column_is_bitand = List.new[Bool]()
+    column_is_bitor = List.new[Bool]()
+    column_is_bitxor = List.new[Bool]()
+    column_is_column_neq = List.new[Bool]()
+    column_is_string_cast = List.new[Bool]()
+    column_is_long_cast = List.new[Bool]()
+    column_is_int_cast = List.new[Bool]()
+    column_is_double_cast = List.new[Bool]()
+    column_is_float_cast = List.new[Bool]()
+    column_arithmetic_literals = List.new[Scalar]()
+    column_has_arithmetic = List.new[Bool]()
+    column_is_subtraction = List.new[Bool]()
+    column_is_multiplication = List.new[Bool]()
+    column_is_division = List.new[Bool]()
+    column_is_modulo = List.new[Bool]()
+    if position < sql.len() && sql.char(position) == 42
+        select_all = true
+        position = position + 1
+    else
+        parsing_columns = true
+        while parsing_columns
+            skip_sql_space(sql, &mut position)
+            parsed_name = sql_identifier(sql, &mut position)
+            name = match parsed_name
+                SqlIdentifierError => d""
+                SqlIdentifierValue(column_name) => column_name
+            if name.len() == 0
+                return SqlQueryParseError(error_new(d"unsupported: SELECT list must contain column names"))
+            label = name.clone()
+            other_name = d""
+            is_bitand = false
+            is_bitor = false
+            is_bitxor = false
+            is_column_neq = false
+            is_string_cast = false
+            is_long_cast = false
+            is_int_cast = false
+            is_double_cast = false
+            is_float_cast = false
+            arithmetic_literal = Null
+            has_arithmetic = false
+            is_subtraction = false
+            is_multiplication = false
+            is_division = false
+            is_modulo = false
+            skip_sql_space(sql, &mut position)
+            if sql_starts_column_cast(sql, position)
+                position = position + 2
+                parsed_cast_type = sql_identifier(sql, &mut position)
+                cast_type = match parsed_cast_type
+                    SqlIdentifierError => d""
+                    SqlIdentifierValue(value) => value
+                if cast_type.len() == 0
+                    return SqlQueryParseError(error_new(d"unsupported: expected a cast type after '::'"))
+                if sql_ascii_equal(&cast_type, &d"string")
+                    is_string_cast = true
+                elsif sql_ascii_equal(&cast_type, &d"long")
+                    is_long_cast = true
+                elsif sql_ascii_equal(&cast_type, &d"int")
+                    is_int_cast = true
+                elsif sql_ascii_equal(&cast_type, &d"double")
+                    is_double_cast = true
+                elsif sql_ascii_equal(&cast_type, &d"float")
+                    is_float_cast = true
+                    cast_type = d"DOUBLE"
+                else
+                    return SqlQueryParseError(error_new(d"unsupported: projection cast only supports STRING, LONG, INT, DOUBLE or FLOAT"))
+                label = name.clone() + "::" + cast_type.clone()
+                skip_sql_space(sql, &mut position)
+            elsif sql_starts_column_bang_neq(sql, position)
+                is_column_neq = true
+                position = position + 2
+                skip_sql_space(sql, &mut position)
+                parsed_other = sql_identifier(sql, &mut position)
+                other_name = match parsed_other
+                    SqlIdentifierError => d""
+                    SqlIdentifierValue(value) => value
+                if other_name.len() == 0
+                    return SqlQueryParseError(error_new(d"unsupported: expected a column after '!='"))
+                label = name.clone() + " != " + other_name.clone()
+                skip_sql_space(sql, &mut position)
+            elsif sql_starts_column_neq(sql, position)
+                is_column_neq = true
+                position = position + 2
+                skip_sql_space(sql, &mut position)
+                parsed_other = sql_identifier(sql, &mut position)
+                other_name = match parsed_other
+                    SqlIdentifierError => d""
+                    SqlIdentifierValue(value) => value
+                if other_name.len() == 0
+                    return SqlQueryParseError(error_new(d"unsupported: expected a column after '<>'"))
+                label = name.clone() + " <> " + other_name.clone()
+                skip_sql_space(sql, &mut position)
+            elsif sql_starts_column_eq(sql, position)
+                position = position + 1
+                skip_sql_space(sql, &mut position)
+                parsed_other = sql_identifier(sql, &mut position)
+                other_name = match parsed_other
+                    SqlIdentifierError => d""
+                    SqlIdentifierValue(value) => value
+                if other_name.len() == 0
+                    return SqlQueryParseError(error_new(d"unsupported: expected a column after '='"))
+                label = name.clone() + " = " + other_name.clone()
+                skip_sql_space(sql, &mut position)
+            elsif position < sql.len() && sql.char(position) == 38 && !(position + 1 < sql.len() && sql.char(position + 1) == 38)
+                is_bitand = true
+                position = position + 1
+                parsed_other = sql_identifier(sql, &mut position)
+                other_name = match parsed_other
+                    SqlIdentifierError => d""
+                    SqlIdentifierValue(value) => value
+                if other_name.len() == 0
+                    return SqlQueryParseError(error_new(d"unsupported: expected a column after '&'"))
+                label = name.clone() + " & " + other_name.clone()
+                skip_sql_space(sql, &mut position)
+            elsif position < sql.len() && sql.char(position) == 124 && !(position + 1 < sql.len() && sql.char(position + 1) == 124)
+                is_bitor = true
+                position = position + 1
+                parsed_other = sql_identifier(sql, &mut position)
+                other_name = match parsed_other
+                    SqlIdentifierError => d""
+                    SqlIdentifierValue(value) => value
+                if other_name.len() == 0
+                    return SqlQueryParseError(error_new(d"unsupported: expected a column after '|'"))
+                label = name.clone() + " | " + other_name.clone()
+                skip_sql_space(sql, &mut position)
+            elsif position < sql.len() && sql.char(position) == 94
+                is_bitxor = true
+                position = position + 1
+                parsed_other = sql_identifier(sql, &mut position)
+                other_name = match parsed_other
+                    SqlIdentifierError => d""
+                    SqlIdentifierValue(value) => value
+                if other_name.len() == 0
+                    return SqlQueryParseError(error_new(d"unsupported: expected a column after '^'"))
+                label = name.clone() + " ^ " + other_name.clone()
+                skip_sql_space(sql, &mut position)
+            elsif position < sql.len() && (sql.char(position) == 43 || sql.char(position) == 45 || sql.char(position) == 42 || sql.char(position) == 47 || sql.char(position) == 37)
+                has_arithmetic = true
+                is_subtraction = sql.char(position) == 45
+                is_multiplication = sql.char(position) == 42
+                is_division = sql.char(position) == 47
+                is_modulo = sql.char(position) == 37
+                position = position + 1
+                parsed_arithmetic = parse_sql_literal(sql, &mut position)
+                arithmetic_error = match parsed_arithmetic
+                    SqlLiteralValue(value) =>
+                        arithmetic_literal = value
+                        error_new(d"")
+                    SqlLiteralError(err) => err
+                if arithmetic_error.message.len() > 0
+                    return SqlQueryParseError(arithmetic_error)
+                arithmetic_supported = match arithmetic_literal
+                    Long(_) => true
+                    Double(_) => true
+                    Null => true
+                    _ => false
+                if !arithmetic_supported
+                    return SqlQueryParseError(error_new(d"unsupported: projection arithmetic requires a numeric or NULL literal"))
+                if is_subtraction
+                    label = name.clone() + " - " + scalar_to_string(&arithmetic_literal)
+                elsif is_multiplication
+                    label = name.clone() + " * " + scalar_to_string(&arithmetic_literal)
+                elsif is_division
+                    label = name.clone() + " / " + scalar_to_string(&arithmetic_literal)
+                elsif is_modulo
+                    label = name.clone() + " % " + scalar_to_string(&arithmetic_literal)
+                else
+                    label = name.clone() + " + " + scalar_to_string(&arithmetic_literal)
+                skip_sql_space(sql, &mut position)
+            if sql_keyword_at(sql, position, &d"as")
+                position = position + 2
+                skip_sql_space(sql, &mut position)
+                parsed_alias = sql_identifier(sql, &mut position)
+                label = match parsed_alias
+                    SqlIdentifierError => d""
+                    SqlIdentifierValue(alias_name) => alias_name
+                if label.len() == 0
+                    return SqlQueryParseError(error_new(d"unsupported: expected alias after AS"))
+                skip_sql_space(sql, &mut position)
+            columns.push(name.clone())
+            column_labels.push(label)
+            column_other_names.push(other_name)
+            column_is_bitand.push(is_bitand)
+            column_is_bitor.push(is_bitor)
+            column_is_bitxor.push(is_bitxor)
+            column_is_column_neq.push(is_column_neq)
+            column_is_string_cast.push(is_string_cast)
+            column_is_long_cast.push(is_long_cast)
+            column_is_int_cast.push(is_int_cast)
+            column_is_double_cast.push(is_double_cast)
+            column_is_float_cast.push(is_float_cast)
+            column_arithmetic_literals.push(arithmetic_literal)
+            column_has_arithmetic.push(has_arithmetic)
+            column_is_subtraction.push(is_subtraction)
+            column_is_multiplication.push(is_multiplication)
+            column_is_division.push(is_division)
+            column_is_modulo.push(is_modulo)
+            if position < sql.len() && sql.char(position) == 44
+                position = position + 1
+                parsing_columns = true
+            else
+                parsing_columns = false
+    skip_sql_space(sql, &mut position)
+    if !sql_keyword_at(sql, position, &d"from")
+        return SqlQueryParseError(error_new(d"unsupported: expected FROM after SELECT list"))
+    position = position + 4
+    skip_sql_space(sql, &mut position)
+    parsed_table = sql_identifier(sql, &mut position)
+    table_name = match parsed_table
+        SqlIdentifierError => d""
+        SqlIdentifierValue(table_value) => table_value
+    if table_name.len() == 0
+        return SqlQueryParseError(error_new(d"expected table name after FROM"))
+    skip_sql_space(sql, &mut position)
+    filters = List.new[SqlFilter]()
+    filter_program = List.new[Int]()
+    has_filter = false
+    order_columns = List.new[String]()
+    order_descending = List.new[Bool]()
+    has_order = false
+    limit_lo = 0
+    limit_hi = 0
+    has_limit = false
+    if sql_keyword_at(sql, position, &d"where")
+        has_filter = true
+        position = position + 5
+        filter_error = parse_sql_expression(sql, &mut position, &mut filters, &mut filter_program)
+        if filter_error.message.len() > 0
+            return SqlQueryParseError(filter_error)
+        skip_sql_space(sql, &mut position)
+    if sql_keyword_at(sql, position, &d"order")
+        position = position + 5
+        skip_sql_space(sql, &mut position)
+        if !sql_keyword_at(sql, position, &d"by")
+            return SqlQueryParseError(error_new(d"unsupported: expected BY after ORDER"))
+        position = position + 2
+        skip_sql_space(sql, &mut position)
+        parsing_order = true
+        while parsing_order
+            parsed_order_column = sql_identifier(sql, &mut position)
+            order_column = match parsed_order_column
+                SqlIdentifierError => d""
+                SqlIdentifierValue(sort_name) => sort_name
+            if order_column.len() == 0
+                return SqlQueryParseError(error_new(d"unsupported: ORDER BY requires a column name"))
+            order_columns.push(order_column)
+            order_descending.push(false)
+            has_order = true
+            skip_sql_space(sql, &mut position)
+            if sql_keyword_at(sql, position, &d"asc")
+                position = position + 3
+                skip_sql_space(sql, &mut position)
+            elsif sql_keyword_at(sql, position, &d"desc")
+                order_descending.set(order_descending.len() - 1, true)
+                position = position + 4
+                skip_sql_space(sql, &mut position)
+            if position < sql.len() && sql.char(position) == 44
+                position = position + 1
+                skip_sql_space(sql, &mut position)
+            else
+                parsing_order = false
+    if sql_keyword_at(sql, position, &d"limit")
+        has_limit = true
+        position = position + 5
+        skip_sql_space(sql, &mut position)
+        lo_present = position < sql.len() && (sql.char(position) == 45 || (sql.char(position) >= 48 && sql.char(position) <= 57))
+        if lo_present
+            parsed_lo = parse_sql_limit_integer(sql, &mut position)
+            limit_error = match parsed_lo
+                SqlLimitInteger(value) =>
+                    limit_lo = value
+                    error_new(d"")
+                SqlLimitIntegerError(err) => err
+            if limit_error.message.len() > 0
+                return SqlQueryParseError(limit_error)
+        else
+            limit_lo = 0
+        skip_sql_space(sql, &mut position)
+        has_comma = position < sql.len() && sql.char(position) == 44
+        if has_comma
+            position = position + 1
+            skip_sql_space(sql, &mut position)
+            hi_present = position < sql.len() && (sql.char(position) == 45 || (sql.char(position) >= 48 && sql.char(position) <= 57))
+            if hi_present
+                parsed_hi = parse_sql_limit_integer(sql, &mut position)
+                limit_error = match parsed_hi
+                    SqlLimitInteger(value) =>
+                        limit_hi = value
+                        error_new(d"")
+                    SqlLimitIntegerError(err) => err
+                if limit_error.message.len() > 0
+                    return SqlQueryParseError(limit_error)
+            elsif !lo_present
+                return SqlQueryParseError(error_new(d"unsupported: limit expression expected"))
+            elsif limit_lo >= 0
+                limit_hi = limit_lo
+                limit_lo = 0
+            else
+                limit_hi = 0
+        elsif !lo_present
+            return SqlQueryParseError(error_new(d"unsupported: LIMIT requires an integer constant"))
+        elsif limit_lo >= 0
+                limit_hi = limit_lo
+                limit_lo = 0
+        else
+            limit_hi = 0
+        skip_sql_space(sql, &mut position)
+        if position < sql.len() && sql.char(position) == 59
+            position = position + 1
+            skip_sql_space(sql, &mut position)
+    if position != sql.len()
+        return SqlQueryParseError(error_new(d"unsupported: clauses and trailing SQL are not implemented"))
+    SqlQueryParsed(SqlQuery(table_name, columns, column_labels, column_other_names, column_is_bitand, column_is_bitor, column_is_bitxor, column_is_column_neq, column_is_string_cast, column_is_long_cast, column_is_int_cast, column_is_double_cast, column_is_float_cast, column_arithmetic_literals, column_has_arithmetic, column_is_subtraction, column_is_multiplication, column_is_division, column_is_modulo, select_all, filters, filter_program, has_filter, order_columns, order_descending, has_order, limit_lo, limit_hi, has_limit))
+
+method SqlQuery.run(&self, data_dir: &String) -> SqlQueryRunResult ! io, alloc
+    match open_table(data_dir, &self.table_name)
+        TableError(err) => SqlQueryRunError(err)
+        TableOk(table) =>
+            selected = List.new[Int]()
+            projection_other_indices = List.new[Int]()
+            if self.select_all
+                index = 0
+                while index < table.meta.column_count
+                    selected.push(index)
+                    projection_other_indices.push(-1)
+                    index = index + 1
+            else
+                name_index = 0
+                while name_index < self.columns.len()
+                    name = self.columns.get(name_index)
+                    column_index = sql_column_index(&table, name)
+                    if column_index < 0
+                        return SqlQueryRunError(error_new("Invalid column: " + name))
+                    is_bitand = *self.column_is_bitand.get(name_index)
+                    is_bitor = *self.column_is_bitor.get(name_index)
+                    is_bitxor = *self.column_is_bitxor.get(name_index)
+                    is_column_neq = *self.column_is_column_neq.get(name_index)
+                    cast_error = self.validate_projection_cast(&table, column_index, name_index)
+                    if cast_error.message.len() > 0
+                        return SqlQueryRunError(cast_error)
+                    other_name = self.column_other_names.get(name_index)
+                    has_other_column = other_name.len() > 0
+                    is_column_eq = has_other_column && !is_bitand && !is_bitor && !is_bitxor && !is_column_neq
+                    other_index = -1
+                    if has_other_column
+                        other_index = sql_column_index(&table, other_name)
+                        if other_index < 0
+                            return SqlQueryRunError(error_new("Invalid column: " + other_name))
+                        left_tag = table.meta.columns.get(column_index).tag
+                        right_tag = table.meta.columns.get(other_index).tag
+                        if !sql_projection_bitwise_supported(left_tag, right_tag)
+                            if is_bitand || is_bitor || is_bitxor
+                                return SqlQueryRunError(error_new(d"unsupported: bitwise operation requires LONG or INT columns"))
+                        if is_column_eq && !sql_projection_column_equality_supported(left_tag, right_tag)
+                            return SqlQueryRunError(error_new(d"unsupported: column equality requires LONG/INT or text columns"))
+                        if is_column_neq && !sql_projection_column_equality_supported(left_tag, right_tag)
+                            return SqlQueryRunError(error_new(d"unsupported: column inequality requires LONG/INT or text columns"))
+                    has_arithmetic = *self.column_has_arithmetic.get(name_index)
+                    if has_arithmetic
+                        tag = table.meta.columns.get(column_index).tag
+                        literal = self.column_arithmetic_literals.get(name_index)
+                        if !sql_projection_arithmetic_supported(tag, literal)
+                            return SqlQueryRunError(error_new(d"unsupported: projection arithmetic requires LONG, INT or DOUBLE"))
+                    selected.push(column_index)
+                    projection_other_indices.push(other_index)
+                    name_index = name_index + 1
+            filter_indices = List.new[Int]()
+            filter_index = 0
+            while filter_index < self.filters.len()
+                filter = self.filters.get(filter_index)
+                filter_column = match filter
+                    SqlCompareFilter(column, _, _) => column.clone()
+                    SqlInFilter(column, _, _) => column.clone()
+                    SqlIsNullFilter(column, _) => column.clone()
+                    SqlBooleanFilter(column) => column.clone()
+                    SqlBooleanConstant(_) => d""
+                is_constant = match filter
+                    SqlBooleanConstant(_) => true
+                    _ => false
+                resolved_index = -1
+                if !is_constant
+                    resolved_index = sql_column_index(&table, &filter_column)
+                    if resolved_index < 0
+                        return SqlQueryRunError(error_new("Invalid column: " + filter_column))
+                    tag = table.meta.columns.get(resolved_index).tag
+                    filter_supported = match filter
+                        SqlCompareFilter(_, literal, _) => sql_literal_supported(tag, &literal)
+                        SqlInFilter(_, items, _) => sql_in_list_supported(tag, &items)
+                        SqlIsNullFilter(_, _) => true
+                        SqlBooleanFilter(_) => tag == TAG_BOOLEAN
+                        SqlBooleanConstant(_) => true
+                    if !filter_supported
+                        return SqlQueryRunError(error_new(d"unsupported comparison between filter column and literals"))
+                filter_indices.push(resolved_index)
+                filter_index = filter_index + 1
+            order_index = -1
+            order_indices = List.new[Int]()
+            if self.has_order
+                order_key = 0
+                while order_key < self.order_columns.len()
+                    order_column = self.order_columns.get(order_key)
+                    resolved_order_index = sql_column_index(&table, order_column)
+                    if resolved_order_index < 0
+                        return SqlQueryRunError(error_new("Invalid column: " + order_column))
+                    if order_key == 0
+                        order_index = resolved_order_index
+                    order_indices.push(resolved_order_index)
+                    order_key = order_key + 1
+            row_ids = List.new[Int]()
+            row = 0
+            while row < table.row_count
+                keep_row = true
+                if self.has_filter
+                    results = List.new[Bool]()
+                    instruction_index = 0
+                    while instruction_index < self.filter_program.len()
+                        instruction = *self.filter_program.get(instruction_index)
+                        if instruction >= 0
+                            filter = self.filters.get(instruction)
+                            filter_result = match filter
+                                SqlBooleanConstant(value) => value
+                                SqlCompareFilter(_, literal, op) =>
+                                    column_index = *filter_indices.get(instruction)
+                                    value = table.columns.get(column_index).get(row)
+                                    sql_filter_matches(value, &literal, op.clone())
+                                SqlInFilter(_, items, negated) =>
+                                    column_index = *filter_indices.get(instruction)
+                                    value = table.columns.get(column_index).get(row)
+                                    sql_in_matches(value, &items, negated)
+                                SqlIsNullFilter(_, negated) =>
+                                    column_index = *filter_indices.get(instruction)
+                                    value = table.columns.get(column_index).get(row)
+                                    if negated
+                                        !scalar_is_null(value)
+                                    else
+                                        scalar_is_null(value)
+                                SqlBooleanFilter(_) =>
+                                    column_index = *filter_indices.get(instruction)
+                                    value = table.columns.get(column_index).get(row)
+                                    sql_boolean_matches(value)
+                            results.push(filter_result)
+                        elsif instruction == -1
+                            right = results.pop()
+                            left = results.pop()
+                            results.push(left && right)
+                        elsif instruction == -2
+                            right = results.pop()
+                            left = results.pop()
+                            results.push(left || right)
+                        else
+                            value = results.pop()
+                            results.push(!value)
+                        instruction_index = instruction_index + 1
+                    keep_row = results.pop()
+                if keep_row
+                    row_ids.push(row)
+                row = row + 1
+            if self.has_order
+                sort_position = 1
+                while sort_position < row_ids.len()
+                    current_row = *row_ids.get(sort_position)
+                    insert_position = sort_position
+                    shifting = true
+                    while insert_position > 0 && shifting
+                        previous_row = *row_ids.get(insert_position - 1)
+                        ordering = SqlEqual
+                        order_key = 0
+                        comparing_keys = true
+                        while order_key < order_indices.len() && comparing_keys
+                            current_order_index = *order_indices.get(order_key)
+                            sort_column = table.columns.get(current_order_index)
+                            current_value = sort_column.get(current_row)
+                            previous_value = sort_column.get(previous_row)
+                            sort_tag = table.meta.columns.get(current_order_index).tag
+                            descending = *self.order_descending.get(order_key)
+                            ordering = sql_sort_order(current_value, previous_value, sort_tag, descending)
+                            if sql_order_is_equal(ordering.clone())
+                                order_key = order_key + 1
+                            else
+                                comparing_keys = false
+                        if sql_order_is_less(ordering)
+                            row_ids.set(insert_position, previous_row)
+                            insert_position = insert_position - 1
+                        else
+                            shifting = false
+                    row_ids.set(insert_position, current_row)
+                    sort_position = sort_position + 1
+            render_start = 0
+            render_end = row_ids.len()
+            if self.has_limit
+                limit_lo = self.limit_lo
+                limit_hi = self.limit_hi
+                if limit_lo < 0 && limit_hi > 0
+                    follows_timestamp_order = !self.has_order || (order_indices.len() == 1 && order_index == table.meta.timestamp_index)
+                    if follows_timestamp_order
+                        return SqlQueryRunError(error_new(d"LIMIT <negative>, <positive> is not allowed"))
+                    limit_hi = 0
+                if limit_lo > limit_hi && ((limit_lo >= 0 && limit_hi >= 0) || (limit_lo < 0 && limit_hi < 0))
+                    temporary = limit_lo
+                    limit_lo = limit_hi
+                    limit_hi = temporary
+                row_count = row_ids.len()
+                if limit_lo >= 0 && limit_hi >= 0
+                    render_start = limit_lo
+                    render_end = limit_hi
+                elsif limit_lo < 0
+                    render_start = row_count + limit_lo
+                    if render_start < 0
+                        render_start = 0
+                    render_end = row_count + limit_hi
+                else
+                    render_start = limit_lo
+                    render_end = row_count + limit_hi
+                if render_start < 0
+                    render_start = 0
+                if render_end > row_count
+                    render_end = row_count
+            output = self.render_rows(&table, &selected, &projection_other_indices, &row_ids, render_start, render_end)
+            SqlQueryOutput(output)
+
+method SqlQuery.validate_projection_cast(&self, table: &Table, column_index: Int, selected_index: Int) -> Error ! alloc
+    tag = table.meta.columns.get(column_index).tag
+    is_string_cast = *self.column_is_string_cast.get(selected_index)
+    if is_string_cast && !sql_projection_string_cast_supported(tag)
+        return error_new(d"unsupported: STRING cast requires LONG, INT or text columns")
+    is_long_cast = *self.column_is_long_cast.get(selected_index)
+    if is_long_cast && !sql_projection_long_cast_supported(tag)
+        return error_new(d"unsupported: LONG cast source type")
+    is_int_cast = *self.column_is_int_cast.get(selected_index)
+    if is_int_cast && !sql_projection_long_cast_supported(tag)
+        return error_new(d"unsupported: INT cast source type")
+    is_double_cast = *self.column_is_double_cast.get(selected_index)
+    if is_double_cast && !sql_projection_long_cast_supported(tag)
+        return error_new(d"unsupported: DOUBLE cast source type")
+    is_float_cast = *self.column_is_float_cast.get(selected_index)
+    if is_float_cast && !sql_projection_long_cast_supported(tag)
+        return error_new(d"unsupported: FLOAT cast source type")
+    error_new(d"")
+
+method SqlQuery.render_rows(&self, table: &Table, selected: &List[Int], projection_other_indices: &List[Int], row_ids: &List[Int], render_start: Int, render_end: Int) -> String ! alloc
+    output = d""
+    selected_index = 0
+    while selected_index < selected.len()
+        if selected_index > 0
+            output = output + "\t"
+        if self.select_all
+            column = table.meta.columns.get(*selected.get(selected_index))
+            output = output + column.name
+        else
+            output = output + self.column_labels.get(selected_index)
+        selected_index = selected_index + 1
+    output = output + "\n"
+    output_row = render_start
+    while output_row < render_end
+        row = *row_ids.get(output_row)
+        selected_index = 0
+        while selected_index < selected.len()
+            if selected_index > 0
+                output = output + "\t"
+            column_index = *selected.get(selected_index)
+            values = table.columns.get(column_index)
+            is_bitand = !self.select_all && *self.column_is_bitand.get(selected_index)
+            is_bitor = !self.select_all && *self.column_is_bitor.get(selected_index)
+            is_bitxor = !self.select_all && *self.column_is_bitxor.get(selected_index)
+            is_column_neq = !self.select_all && *self.column_is_column_neq.get(selected_index)
+            is_string_cast = !self.select_all && *self.column_is_string_cast.get(selected_index)
+            is_long_cast = !self.select_all && *self.column_is_long_cast.get(selected_index)
+            is_int_cast = !self.select_all && *self.column_is_int_cast.get(selected_index)
+            is_double_cast = !self.select_all && *self.column_is_double_cast.get(selected_index)
+            is_float_cast = !self.select_all && *self.column_is_float_cast.get(selected_index)
+            other_index = *projection_other_indices.get(selected_index)
+            is_column_eq = other_index >= 0 && !is_bitand && !is_bitor && !is_bitxor && !is_column_neq
+            if is_bitand || is_bitor || is_bitxor
+                other_values = table.columns.get(other_index)
+                projected = sql_project_bitwise(values.get(row), other_values.get(row), is_bitor, is_bitxor)
+                output = output + scalar_to_string(&projected)
+            elsif is_column_eq || is_column_neq
+                other_values = table.columns.get(other_index)
+                left_tag = table.meta.columns.get(column_index).tag
+                right_tag = table.meta.columns.get(other_index).tag
+                projected = sql_project_column_compare(values.get(row), other_values.get(row), left_tag, right_tag, is_column_neq)
+                output = output + scalar_to_string(&projected)
+            elsif is_string_cast
+                projected = sql_project_string_cast(values.get(row))
+                output = output + scalar_to_string(&projected)
+            elsif is_long_cast
+                projected = sql_project_long_cast(values.get(row))
+                output = output + scalar_to_string(&projected)
+            elsif is_int_cast
+                projected = sql_project_int_cast(values.get(row))
+                output = output + scalar_to_string(&projected)
+            elsif is_double_cast
+                projected = sql_project_double_cast(values.get(row))
+                output = output + scalar_to_string(&projected)
+            elsif is_float_cast
+                projected = sql_project_float_cast(values.get(row))
+                output = output + scalar_to_string(&projected)
+            elsif !self.select_all && *self.column_has_arithmetic.get(selected_index)
+                literal = self.column_arithmetic_literals.get(selected_index)
+                tag = table.meta.columns.get(column_index).tag
+                is_subtraction = *self.column_is_subtraction.get(selected_index)
+                is_multiplication = *self.column_is_multiplication.get(selected_index)
+                is_division = *self.column_is_division.get(selected_index)
+                is_modulo = *self.column_is_modulo.get(selected_index)
+                projected = sql_project_arithmetic(values.get(row), literal, tag, is_subtraction, is_multiplication, is_division, is_modulo)
+                output = output + scalar_to_string(&projected)
+            else
+                output = output + scalar_to_string(values.get(row))
+            selected_index = selected_index + 1
+        output = output + "\n"
+        output_row = output_row + 1
+    output
+
+enum SqlIdentifierResult
+    SqlIdentifierValue(String)
+    SqlIdentifierError
+
+fn parse_sql_expression(sql: &String, position: &mut Int, filters: &mut List[SqlFilter], program: &mut List[Int]) -> Error ! alloc
+    parse_sql_or(sql, position, filters, program)
+
+fn parse_sql_or(sql: &String, position: &mut Int, filters: &mut List[SqlFilter], program: &mut List[Int]) -> Error ! alloc
+    err = parse_sql_and(sql, position, filters, program)
+    if err.message.len() > 0
+        return err
+    parsing_or = true
+    while parsing_or
+        skip_sql_space(sql, position)
+        if sql_keyword_at(sql, *position, &d"or")
+            *position = *position + 2
+            err = parse_sql_and(sql, position, filters, program)
+            if err.message.len() > 0
+                return err
+            program.push(-2)
+        else
+            parsing_or = false
+    error_new(d"")
+
+fn parse_sql_and(sql: &String, position: &mut Int, filters: &mut List[SqlFilter], program: &mut List[Int]) -> Error ! alloc
+    err = parse_sql_primary(sql, position, filters, program)
+    if err.message.len() > 0
+        return err
+    parsing_and = true
+    while parsing_and
+        skip_sql_space(sql, position)
+        if sql_keyword_at(sql, *position, &d"and")
+            *position = *position + 3
+            err = parse_sql_primary(sql, position, filters, program)
+            if err.message.len() > 0
+                return err
+            program.push(-1)
+        else
+            parsing_and = false
+    error_new(d"")
+
+fn parse_sql_primary(sql: &String, position: &mut Int, filters: &mut List[SqlFilter], program: &mut List[Int]) -> Error ! alloc
+    skip_sql_space(sql, position)
+    if *position >= sql.len()
+        return error_new(d"unsupported: expected a WHERE predicate")
+    if sql_keyword_at(sql, *position, &d"not")
+        *position = *position + 3
+        skip_sql_space(sql, position)
+        if sql_keyword_at(sql, *position, &d"null")
+            *position = *position + 4
+            filters.push(SqlBooleanConstant(true))
+            program.push(filters.len() - 1)
+            return error_new(d"")
+        err = parse_sql_primary(sql, position, filters, program)
+        if err.message.len() > 0
+            return err
+        program.push(-3)
+        return error_new(d"")
+    if sql_keyword_at(sql, *position, &d"true")
+        *position = *position + 4
+        filters.push(SqlBooleanConstant(true))
+        program.push(filters.len() - 1)
+        return error_new(d"")
+    if sql_keyword_at(sql, *position, &d"false")
+        *position = *position + 5
+        filters.push(SqlBooleanConstant(false))
+        program.push(filters.len() - 1)
+        return error_new(d"")
+    if sql_keyword_at(sql, *position, &d"null")
+        return error_new(d"boolean expression expected")
+    if sql.char(*position) == 40
+        *position = *position + 1
+        err = parse_sql_or(sql, position, filters, program)
+        if err.message.len() > 0
+            return err
+        skip_sql_space(sql, position)
+        close_error = consume_sql_close_paren(sql, position)
+        if close_error.message.len() > 0
+            return close_error
+        return error_new(d"")
+    else
+        parse_sql_filter_atom(sql, position, filters, program)
+
+fn consume_sql_close_paren(sql: &String, position: &mut Int) -> Error ! alloc
+    if *position < sql.len() && sql.char(*position) == 41
+        *position = *position + 1
+        error_new(d"")
+    else
+        error_new(d"unsupported: expected ')' in WHERE expression")
+
+fn parse_sql_filter_atom(sql: &String, position: &mut Int, filters: &mut List[SqlFilter], program: &mut List[Int]) -> Error ! alloc
+    parsed_column = sql_identifier(sql, position)
+    column = match parsed_column
+        SqlIdentifierError => d""
+        SqlIdentifierValue(value) => value
+    if column.len() == 0
+        return error_new(d"unsupported: WHERE requires a column name")
+    skip_sql_space(sql, position)
+    if sql_keyword_at(sql, *position, &d"is")
+        *position = *position + 2
+        skip_sql_space(sql, position)
+        is_not = false
+        if sql_keyword_at(sql, *position, &d"not")
+            is_not = true
+            *position = *position + 3
+            skip_sql_space(sql, position)
+        if sql_keyword_at(sql, *position, &d"null")
+            *position = *position + 4
+        else
+            return error_new(d"unsupported: expected NULL after IS")
+        filters.push(SqlIsNullFilter(column, is_not))
+        program.push(filters.len() - 1)
+        return error_new(d"")
+    negated = false
+    if sql_keyword_at(sql, *position, &d"not")
+        negated = true
+        *position = *position + 3
+        skip_sql_space(sql, position)
+        if !sql_keyword_at(sql, *position, &d"in")
+            return error_new(d"unsupported: expected IN after NOT")
+    if sql_keyword_at(sql, *position, &d"in")
+        *position = *position + 2
+        skip_sql_space(sql, position)
+        if *position < sql.len() && sql.char(*position) == 40
+            *position = *position + 1
+        else
+            return error_new(d"unsupported: expected '(' after IN")
+        skip_sql_space(sql, position)
+        if *position < sql.len() && sql.char(*position) == 41
+            return error_new(d"too few arguments for IN")
+        items = List.new[Scalar]()
+        parsing_items = true
+        while parsing_items
+            parsed_literal = parse_sql_literal(sql, position)
+            literal_error = match parsed_literal
+                SqlLiteralError(err) => err
+                SqlLiteralValue(value) =>
+                    items.push(value)
+                    error_new(d"")
+            if literal_error.message.len() > 0
+                return literal_error
+            skip_sql_space(sql, position)
+            if *position < sql.len() && sql.char(*position) == 44
+                *position = *position + 1
+                skip_sql_space(sql, position)
+            elsif *position < sql.len() && sql.char(*position) == 41
+                *position = *position + 1
+                parsing_items = false
+            else
+                return error_new(d"unsupported: expected ',' or ')' in IN list")
+        filters.push(SqlInFilter(column, items, negated))
+    elsif !negated
+        if *position >= sql.len()
+            filters.push(SqlBooleanFilter(column))
+            program.push(filters.len() - 1)
+            return error_new(d"")
+        if sql.char(*position) == 41 || sql.char(*position) == 59 || sql_keyword_at(sql, *position, &d"and") || sql_keyword_at(sql, *position, &d"or") || sql_keyword_at(sql, *position, &d"order") || sql_keyword_at(sql, *position, &d"limit")
+            filters.push(SqlBooleanFilter(column))
+            program.push(filters.len() - 1)
+            return error_new(d"")
+        first_operator = sql.char(*position)
+        op = SqlEq
+        if first_operator == 61
+            op = SqlEq
+            *position = *position + 1
+        elsif first_operator == 33 && *position + 1 < sql.len() && sql.char(*position + 1) == 61
+            op = SqlNotEq
+            *position = *position + 2
+        elsif first_operator == 60
+            if *position + 1 < sql.len() && sql.char(*position + 1) == 61
+                op = SqlLtEq
+                *position = *position + 2
+            elsif *position + 1 < sql.len() && sql.char(*position + 1) == 62
+                op = SqlNotEq
+                *position = *position + 2
+            else
+                op = SqlLt
+                *position = *position + 1
+        elsif first_operator == 62
+            if *position + 1 < sql.len() && sql.char(*position + 1) == 61
+                op = SqlGtEq
+                *position = *position + 2
+            else
+                op = SqlGt
+                *position = *position + 1
+        else
+            return error_new(d"unsupported: expected a comparison operator")
+        parsed_literal = parse_sql_literal(sql, position)
+        literal_error = match parsed_literal
+            SqlLiteralError(err) => err
+            SqlLiteralValue(value) =>
+                filters.push(SqlCompareFilter(column, value, op))
+                error_new(d"")
+        if literal_error.message.len() > 0
+            return literal_error
+    else
+        return error_new(d"unsupported: expected IN after NOT")
+    program.push(filters.len() - 1)
+    error_new(d"")
+
+enum SqlLiteralResult
+    SqlLiteralValue(Scalar)
+    SqlLiteralError(Error)
+
+enum OptionalFloat
+    NoFloat
+    FloatValue(Float)
+
+fn skip_sql_space(sql: &String, position: &mut Int) -> Unit
+    skipping = true
+    while skipping && *position < sql.len()
+        value = sql.char(*position)
+        if value == 32 || value == 9 || value == 10 || value == 13
+            *position = *position + 1
+        else
+            skipping = false
+
+fn sql_keyword_at(sql: &String, position: Int, keyword: &String) -> Bool
+    if position + keyword.len() > sql.len()
+        return false
+    index = 0
+    while index < keyword.len()
+        value = sql.char(position + index)
+        if value >= 65 && value <= 90
+            value = value + 32
+        expected = keyword.char(index)
+        if value != expected
+            return false
+        index = index + 1
+    end = position + keyword.len()
+    end == sql.len() || sql_word_boundary(sql.char(end))
+
+fn sql_word_boundary(value: Int) -> Bool
+    sql_space(value) || value == 40 || value == 41 || value == 42 || value == 44 || value == 59 || value == 60 || value == 61 || value == 62 || value == 33
+
+fn sql_space(value: Int) -> Bool
+    value == 32 || value == 9 || value == 10 || value == 13
+
+fn sql_ident_start(value: Int) -> Bool
+    (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || value == 95
+
+fn sql_ident_continue(value: Int) -> Bool
+    sql_ident_start(value) || (value >= 48 && value <= 57)
+
+fn sql_literal_supported(tag: Int, literal: &Scalar) -> Bool
+    match literal
+        Null => true
+        Boolean(_) => tag == TAG_BOOLEAN
+        Long(_) => tag == TAG_BYTE || tag == TAG_SHORT || tag == TAG_INT || tag == TAG_LONG || tag == TAG_DATE || tag == TAG_TIMESTAMP || tag == TAG_FLOAT || tag == TAG_DOUBLE
+        Double(_) => tag == TAG_FLOAT || tag == TAG_DOUBLE
+        Text(_) => tag == TAG_STRING || tag == TAG_SYMBOL || tag == TAG_VARCHAR
+        _ => false
+
+fn sql_projection_arithmetic_supported(tag: Int, literal: &Scalar) -> Bool
+    match literal
+        Null => tag == TAG_INT || tag == TAG_LONG || tag == TAG_DOUBLE
+        Long(_) => tag == TAG_INT || tag == TAG_LONG || tag == TAG_DOUBLE
+        Double(_) => tag == TAG_DOUBLE
+        _ => false
+
+fn sql_projection_bitwise_supported(left_tag: Int, right_tag: Int) -> Bool
+    (left_tag == TAG_LONG || left_tag == TAG_INT) && (right_tag == TAG_LONG || right_tag == TAG_INT)
+
+fn sql_projection_column_equality_supported(left_tag: Int, right_tag: Int) -> Bool
+    integer_pair = (left_tag == TAG_LONG || left_tag == TAG_INT) && (right_tag == TAG_LONG || right_tag == TAG_INT)
+    text_pair = (left_tag == TAG_STRING || left_tag == TAG_SYMBOL || left_tag == TAG_VARCHAR) && (right_tag == TAG_STRING || right_tag == TAG_SYMBOL || right_tag == TAG_VARCHAR)
+    integer_pair || text_pair
+
+fn sql_project_column_eq(left: &Scalar, right: &Scalar, left_tag: Int, right_tag: Int) -> Scalar
+    left_null = scalar_is_null(left)
+    right_null = scalar_is_null(right)
+    if left_null || right_null
+        if left_null && right_null
+            if left_tag == TAG_INT || left_tag == TAG_LONG
+                if right_tag == TAG_INT || right_tag == TAG_LONG
+                    same_sentinel = sql_integer_null_value(left_tag) == sql_integer_null_value(right_tag)
+                    if same_sentinel
+                        return Boolean(true)
+                    return Boolean(false)
+            return Boolean(true)
+        return Boolean(false)
+    match left
+        Long(left_value) =>
+            match right
+                Long(right_value) =>
+                    equal = left_value == right_value
+                    if equal
+                        Boolean(true)
+                    else
+                        Boolean(false)
+                IntValue(right_value) =>
+                    equal = left_value == right_value
+                    if equal
+                        Boolean(true)
+                    else
+                        Boolean(false)
+                _ => Boolean(false)
+        IntValue(left_value) =>
+            match right
+                Long(right_value) =>
+                    equal = left_value == right_value
+                    if equal
+                        Boolean(true)
+                    else
+                        Boolean(false)
+                IntValue(right_value) =>
+                    equal = left_value == right_value
+                    if equal
+                        Boolean(true)
+                    else
+                        Boolean(false)
+                _ => Boolean(false)
+        Text(left_value) =>
+            match right
+                Text(right_value) => Boolean(sql_order_is_equal(sql_text_order(&left_value, &right_value)))
+                _ => Boolean(false)
+        _ => Boolean(false)
+
+fn sql_project_column_compare(left: &Scalar, right: &Scalar, left_tag: Int, right_tag: Int, is_not_equal: Bool) -> Scalar
+    equality = sql_project_column_eq(left, right, left_tag, right_tag)
+    match equality
+        Boolean(value) =>
+            if is_not_equal
+                Boolean(!value)
+            else
+                Boolean(value)
+        _ => Boolean(false)
+
+fn sql_integer_null_value(tag: Int) -> Int
+    if tag == TAG_INT
+        INT_NULL
+    else
+        LONG_NULL
+
+fn sql_starts_column_eq(sql: &String, position: Int) -> Bool ! alloc
+    if position >= sql.len() || sql.char(position) != 61
+        return false
+    if position + 1 < sql.len() && sql.char(position + 1) == 61
+        return false
+    next = position + 1
+    skip_sql_space(sql, &mut next)
+    if next >= sql.len() || !sql_ident_start(sql.char(next))
+        return false
+    !sql_keyword_at(sql, next, &d"null") && !sql_keyword_at(sql, next, &d"true") && !sql_keyword_at(sql, next, &d"false")
+
+fn sql_starts_column_neq(sql: &String, position: Int) -> Bool ! alloc
+    if position + 1 >= sql.len() || sql.char(position) != 60 || sql.char(position + 1) != 62
+        return false
+    next = position + 2
+    skip_sql_space(sql, &mut next)
+    if next >= sql.len() || !sql_ident_start(sql.char(next))
+        return false
+    !sql_keyword_at(sql, next, &d"null") && !sql_keyword_at(sql, next, &d"true") && !sql_keyword_at(sql, next, &d"false")
+
+fn sql_starts_column_bang_neq(sql: &String, position: Int) -> Bool ! alloc
+    if position + 1 >= sql.len() || sql.char(position) != 33 || sql.char(position + 1) != 61
+        return false
+    next = position + 2
+    skip_sql_space(sql, &mut next)
+    if next >= sql.len() || !sql_ident_start(sql.char(next))
+        return false
+    !sql_keyword_at(sql, next, &d"null") && !sql_keyword_at(sql, next, &d"true") && !sql_keyword_at(sql, next, &d"false")
+
+fn sql_starts_column_cast(sql: &String, position: Int) -> Bool
+    position + 1 < sql.len() && sql.char(position) == 58 && sql.char(position + 1) == 58
+
+fn sql_projection_string_cast_supported(tag: Int) -> Bool
+    tag == TAG_BOOLEAN || tag == TAG_BYTE || tag == TAG_SHORT || tag == TAG_CHAR || tag == TAG_INT || tag == TAG_LONG || tag == TAG_FLOAT || tag == TAG_DOUBLE || tag == TAG_DATE || tag == TAG_TIMESTAMP || tag == TAG_STRING || tag == TAG_SYMBOL || tag == TAG_VARCHAR
+
+fn sql_project_string_cast(value: &Scalar) -> Scalar ! alloc
+    if scalar_is_null(value)
+        return Null
+    match value
+        Boolean(boolean) =>
+            if boolean
+                Text(d"true")
+            else
+                Text(d"false")
+        Byte(number) => Text(number.to_str())
+        Short(number) => Text(number.to_str())
+        Char(code) =>
+            if code == 0 || (code >= 55296 && code <= 57343)
+                Null
+            else
+                Text(String.from_char(code))
+        IntValue(number) => Text(number.to_str())
+        Long(number) => Text(number.to_str())
+        Float32(number) => sql_project_floating_string(format_float(number))
+        Double(number) => sql_project_floating_string(format_float(number))
+        Date(number) => Text(format_date_millis(number))
+        Timestamp(number) => Text(format_timestamp_micros(number))
+        Text(text) => Text(text.clone())
+        _ => Null
+
+fn sql_project_floating_string(value: String) -> Scalar ! alloc
+    if value.eq(d"NULL") != 0
+        Null
+    else
+        Text(value)
+
+fn sql_projection_long_cast_supported(tag: Int) -> Bool
+    tag == TAG_BOOLEAN || tag == TAG_BYTE || tag == TAG_SHORT || tag == TAG_CHAR || tag == TAG_INT || tag == TAG_LONG || tag == TAG_FLOAT || tag == TAG_DOUBLE || tag == TAG_DATE || tag == TAG_TIMESTAMP || tag == TAG_STRING || tag == TAG_SYMBOL || tag == TAG_VARCHAR
+
+fn sql_project_long_cast(value: &Scalar) -> Scalar ! alloc
+    if scalar_is_null(value)
+        return Null
+    match value
+        Boolean(boolean) =>
+            if boolean
+                Long(1)
+            else
+                Long(0)
+        Byte(number) => sql_long_cast_integer(number)
+        Short(number) => sql_long_cast_integer(number)
+        Char(number) => sql_long_cast_integer(number)
+        IntValue(number) => sql_long_cast_integer(number)
+        Long(number) => sql_long_cast_integer(number)
+        Date(number) => sql_long_cast_integer(number)
+        Timestamp(number) => sql_long_cast_integer(number)
+        Float32(number) => sql_long_cast_float(number)
+        Double(number) => sql_long_cast_float(number)
+        Text(text) =>
+            match sql_parse_long_text(&text)
+                Present(number) => sql_long_cast_integer(number)
+                Missing => Null
+        _ => Null
+
+fn sql_project_int_cast(value: &Scalar) -> Scalar ! alloc
+    if scalar_is_null(value)
+        return Null
+    match value
+        Boolean(boolean) =>
+            if boolean
+                IntValue(1)
+            else
+                IntValue(0)
+        Byte(number) => sql_int_cast_integer(number)
+        Short(number) => sql_int_cast_integer(number)
+        Char(number) => sql_int_cast_integer(number)
+        IntValue(number) => sql_int_cast_integer(number)
+        Long(number) => sql_int_cast_integer(number)
+        Date(number) => sql_int_cast_integer(number)
+        Timestamp(number) => sql_int_cast_integer(number)
+        Float32(number) => sql_int_cast_float(number)
+        Double(number) => sql_int_cast_float(number)
+        Text(text) =>
+            match sql_parse_long_text(&text)
+                Present(number) => sql_int_cast_integer(number)
+                Missing => Null
+        _ => Null
+
+fn sql_int_cast_integer(value: Int) -> Scalar
+    wrapped = value & 4294967295
+    if wrapped >= 2147483648
+        wrapped = wrapped - 4294967296
+    if wrapped == INT_NULL
+        Null
+    else
+        IntValue(wrapped)
+
+fn sql_int_cast_float(value: Float) -> Scalar ! alloc
+    text = value.to_str()
+    if text.eq(d"nan") != 0 || text.eq(d"-nan") != 0 || text.eq(d"inf") != 0 || text.eq(d"-inf") != 0
+        return Null
+    if value >= 9223372036854775808.0
+        return sql_int_cast_integer(9223372036854775807)
+    if value <= -9223372036854775808.0
+        return sql_int_cast_integer(LONG_NULL)
+    sql_int_cast_integer(value.to_int())
+
+fn sql_project_double_cast(value: &Scalar) -> Scalar ! alloc
+    if scalar_is_null(value)
+        return Null
+    match value
+        Boolean(boolean) =>
+            if boolean
+                Double(1.0)
+            else
+                Double(0.0)
+        Byte(number) => Double(number.to_float())
+        Short(number) => Double(number.to_float())
+        Char(number) => Double(number.to_float())
+        IntValue(number) => Double(number.to_float())
+        Long(number) => Double(number.to_float())
+        Float32(number) => Double(number)
+        Double(number) => Double(number)
+        Date(number) => Double(number.to_float())
+        Timestamp(number) => Double(number.to_float())
+        Text(text) =>
+            match sql_parse_double_text(&text)
+                FloatValue(number) => Double(number)
+                NoFloat => Null
+        _ => Null
+
+fn sql_project_float_cast(value: &Scalar) -> Scalar ! alloc
+    projected = sql_project_double_cast(value)
+    match projected
+        Double(number) => Float32(F32Cast.from_f64(number))
+        _ => projected
+
+fn sql_parse_double_text(text: &String) -> OptionalFloat ! alloc
+    if text.len() == 0
+        return NoFloat
+    position = 0
+    if text.char(position) == 43 || text.char(position) == 45
+        position = position + 1
+    digits = 0
+    while position < text.len() && text.char(position) >= 48 && text.char(position) <= 57
+        digits = digits + 1
+        position = position + 1
+    if position < text.len() && text.char(position) == 46
+        position = position + 1
+        while position < text.len() && text.char(position) >= 48 && text.char(position) <= 57
+            digits = digits + 1
+            position = position + 1
+    if digits == 0
+        return NoFloat
+    if position < text.len() && (text.char(position) == 101 || text.char(position) == 69)
+        position = position + 1
+        if position < text.len() && (text.char(position) == 43 || text.char(position) == 45)
+            position = position + 1
+        exponent_digits = 0
+        while position < text.len() && text.char(position) >= 48 && text.char(position) <= 57
+            exponent_digits = exponent_digits + 1
+            position = position + 1
+        if exponent_digits == 0
+            return NoFloat
+    if position != text.len()
+        return NoFloat
+    bits = str_to_f64_bits(text)
+    number = f64_bits_to_float(bits)
+    if format_float(number).eq(d"NULL") != 0
+        NoFloat
+    else
+        FloatValue(number)
+
+fn sql_long_cast_integer(value: Int) -> Scalar
+    if value == LONG_NULL
+        Null
+    else
+        Long(value)
+
+fn sql_long_cast_float(value: Float) -> Scalar ! alloc
+    text = value.to_str()
+    if text.eq(d"nan") != 0 || text.eq(d"-nan") != 0 || text.eq(d"inf") != 0 || text.eq(d"-inf") != 0
+        return Null
+    if value >= 9223372036854775808.0
+        return Long(9223372036854775807)
+    if value <= -9223372036854775808.0
+        return Null
+    sql_long_cast_integer(value.to_int())
+
+fn sql_parse_long_text(text: &String) -> OptionalInt
+    if text.len() == 0
+        return Missing
+    position = 0
+    negative = false
+    if text.char(0) == 45
+        negative = true
+        position = 1
+    elsif text.char(0) == 43
+        position = 1
+    if position >= text.len()
+        return Missing
+    value = 0
+    if negative
+        limit_div_ten = LONG_NULL / 10
+        while position < text.len()
+            digit = text.char(position) - 48
+            if digit < 0 || digit > 9
+                return Missing
+            if value < limit_div_ten || (value == limit_div_ten && digit > 8)
+                return Missing
+            value = value * 10 - digit
+            position = position + 1
+        return Present(value)
+    limit = 9223372036854775807
+    limit_div_ten = limit / 10
+    limit_last_digit = limit % 10
+    while position < text.len()
+        digit = text.char(position) - 48
+        if digit < 0 || digit > 9
+            return Missing
+        if value > limit_div_ten || (value == limit_div_ten && digit > limit_last_digit)
+            return Missing
+        value = value * 10 + digit
+        position = position + 1
+    Present(value)
+
+fn sql_project_bitwise(left: &Scalar, right: &Scalar, is_or: Bool, is_xor: Bool) -> Scalar
+    if scalar_is_null(left) || scalar_is_null(right)
+        return Null
+    match left
+        Long(left_value) =>
+            match right
+                Long(right_value) => Long(sql_bitwise_value(left_value, right_value, is_or, is_xor))
+                IntValue(right_value) => Long(sql_bitwise_value(left_value, right_value, is_or, is_xor))
+                _ => Null
+        IntValue(left_value) =>
+            match right
+                Long(right_value) => Long(sql_bitwise_value(left_value, right_value, is_or, is_xor))
+                IntValue(right_value) => IntValue(sql_bitwise_value(left_value, right_value, is_or, is_xor))
+                _ => Null
+        _ => Null
+
+fn sql_bitwise_value(left: Int, right: Int, is_or: Bool, is_xor: Bool) -> Int
+    if is_or
+        left | right
+    elsif is_xor
+        left ^ right
+    else
+        left & right
+
+fn sql_project_arithmetic(value: &Scalar, literal: &Scalar, tag: Int, is_subtraction: Bool, is_multiplication: Bool, is_division: Bool, is_modulo: Bool) -> Scalar ! alloc
+    if scalar_is_null(value) || scalar_is_null(literal)
+        return Null
+    if tag == TAG_LONG
+        match value
+            Long(left) =>
+                match literal
+                    Long(right) =>
+                        if (is_division || is_modulo) && right == 0
+                            Null
+                        elsif is_modulo && left == -9223372036854775807 - 1 && right == -1
+                            Long(0)
+                        elsif is_modulo
+                            Long(left % right)
+                        elsif is_division && left == -9223372036854775807 - 1 && right == -1
+                            Long(left)
+                        elsif is_division
+                            Long(left / right)
+                        elsif is_subtraction
+                            Long(left - right)
+                        elsif is_multiplication
+                            Long(left * right)
+                        else
+                            Long(left + right)
+                    _ => Null
+            _ => Null
+    elsif tag == TAG_INT
+        match value
+            IntValue(left) =>
+                match literal
+                    Long(right) =>
+                        combined = if (is_division || is_modulo)
+                            if right == 0
+                                0
+                            elsif is_modulo
+                                left % right
+                            elsif left == -9223372036854775807 - 1 && right == -1
+                                left
+                            else
+                                left / right
+                        elsif is_subtraction
+                            left - right
+                        elsif is_multiplication
+                            left * right
+                        else
+                            left + right
+                        if (is_division || is_modulo) && right == 0
+                            Null
+                        else
+                            wrapped = combined & 4294967295
+                            if wrapped >= 2147483648
+                                wrapped = wrapped - 4294967296
+                            IntValue(wrapped)
+                    _ => Null
+            _ => Null
+    elsif tag == TAG_DOUBLE
+        match value
+            Double(left) =>
+                match literal
+                    Long(right) =>
+                        if is_division || is_modulo
+                            divisor = right.to_float()
+                            if divisor == 0.0
+                                Null
+                            else
+                                result = if is_division
+                                    left / divisor
+                                else
+                                    sql_float_remainder(left, divisor)
+                                if format_float(result).eq(d"NULL") != 0
+                                    Null
+                                else
+                                    Double(result)
+                        elsif is_subtraction
+                            Double(left - right.to_float())
+                        elsif is_multiplication
+                            Double(left * right.to_float())
+                        else
+                            Double(left + right.to_float())
+                    Double(right) =>
+                        if is_division || is_modulo
+                            if right == 0.0
+                                Null
+                            else
+                                result = if is_division
+                                    left / right
+                                else
+                                    sql_float_remainder(left, right)
+                                if format_float(result).eq(d"NULL") != 0
+                                    Null
+                                else
+                                    Double(result)
+                        elsif is_subtraction
+                            Double(left - right)
+                        elsif is_multiplication
+                            Double(left * right)
+                        else
+                            Double(left + right)
+                    _ => Null
+            _ => Null
+    else
+        Null
+
+fn sql_float_remainder(left: Float, right: Float) -> Float ! alloc
+    if left == 0.0
+        return left
+    left_text = left.to_str()
+    if left_text.eq(d"nan") != 0 || left_text.eq(d"inf") != 0 || left_text.eq(d"-inf") != 0
+        return left - left
+    left_magnitude = left.abs()
+    right_magnitude = right.abs()
+    if left_magnitude < right_magnitude
+        return left
+    scaled = right_magnitude
+    while scaled <= left_magnitude / 2.0
+        scaled = scaled * 2.0
+    remainder = left_magnitude
+    while scaled >= right_magnitude
+        if scaled <= remainder
+            remainder = remainder - scaled
+        scaled = scaled / 2.0
+    if left < 0.0
+        0.0 - remainder
+    else
+        remainder
+
+fn sql_in_list_supported(tag: Int, items: &List[Scalar]) -> Bool
+    if tag == TAG_BOOLEAN || tag == TAG_DATE || tag == TAG_TIMESTAMP || tag == TAG_CHAR
+        return false
+    if tag != TAG_BYTE && tag != TAG_SHORT && tag != TAG_INT && tag != TAG_LONG && tag != TAG_FLOAT && tag != TAG_DOUBLE && tag != TAG_STRING && tag != TAG_SYMBOL && tag != TAG_VARCHAR
+        return false
+    index = 0
+    while index < items.len()
+        item = items.get(index)
+        item_supported = match item
+            Null => true
+            Long(_) => tag == TAG_BYTE || tag == TAG_SHORT || tag == TAG_INT || tag == TAG_LONG || tag == TAG_FLOAT || tag == TAG_DOUBLE
+            Double(_) => tag == TAG_FLOAT || tag == TAG_DOUBLE
+            Text(_) => tag == TAG_STRING || tag == TAG_SYMBOL || tag == TAG_VARCHAR
+            _ => false
+        if !item_supported
+            return false
+        index = index + 1
+    true
+
+fn sql_in_matches(value: &Scalar, items: &List[Scalar], negated: Bool) -> Bool
+    matched = false
+    if scalar_is_null(value)
+        index = 0
+        while index < items.len()
+            if scalar_is_null(items.get(index))
+                matched = true
+            index = index + 1
+    else
+        index = 0
+        while index < items.len()
+            item = items.get(index)
+            if !scalar_is_null(item) && sql_order_is_equal(sql_compare_values(value, item))
+                matched = true
+            index = index + 1
+    if negated
+        !matched
+    else
+        matched
+
+fn sql_filter_matches(value: &Scalar, literal: &Scalar, op: SqlCmpOp) -> Bool
+    if scalar_is_null(literal)
+        return match op
+            SqlEq => scalar_is_null(value)
+            SqlNotEq => !scalar_is_null(value)
+            SqlLt => false
+            SqlGt => false
+            SqlLtEq => scalar_is_null(value)
+            SqlGtEq => scalar_is_null(value)
+    if scalar_is_null(value)
+        return match op
+            SqlNotEq => true
+            _ => false
+    ordering = sql_compare_values(value, literal)
+    match op
+        SqlEq => sql_order_is_equal(ordering)
+        SqlNotEq => !sql_order_is_equal(ordering)
+        SqlLt => sql_order_is_less(ordering)
+        SqlGt => sql_order_is_greater(ordering)
+        SqlLtEq => !sql_order_is_greater(ordering)
+        SqlGtEq => !sql_order_is_less(ordering)
+
+fn sql_boolean_matches(value: &Scalar) -> Bool
+    match value
+        Boolean(boolean) => *boolean
+        _ => false
+
+fn sql_order_is_equal(ordering: SqlOrder) -> Bool
+    match ordering
+        SqlEqual => true
+        _ => false
+
+fn sql_order_is_less(ordering: SqlOrder) -> Bool
+    match ordering
+        SqlLess => true
+        _ => false
+
+fn sql_order_is_greater(ordering: SqlOrder) -> Bool
+    match ordering
+        SqlGreater => true
+        _ => false
+
+fn sql_compare_values(value: &Scalar, literal: &Scalar) -> SqlOrder
+    match literal
+        Boolean(expected) =>
+            match value
+                Boolean(actual) =>
+                    if (actual && expected) || (!actual && !expected)
+                        SqlEqual
+                    elsif !actual
+                        SqlLess
+                    else
+                        SqlGreater
+                _ => SqlEqual
+        Long(expected) =>
+            match value
+                Byte(actual) => sql_int_order(*actual, *expected)
+                Short(actual) => sql_int_order(*actual, *expected)
+                IntValue(actual) => sql_int_order(*actual, *expected)
+                Long(actual) => sql_int_order(*actual, *expected)
+                Date(actual) => sql_int_order(*actual, *expected)
+                Timestamp(actual) => sql_int_order(*actual, *expected)
+                Float32(actual) => sql_float_order(actual, expected.to_float())
+                Double(actual) => sql_float_order(actual, expected.to_float())
+                _ => SqlEqual
+        Double(expected) =>
+            match value
+                Float32(actual) => sql_float_order(actual, expected)
+                Double(actual) => sql_float_order(actual, expected)
+                _ => SqlEqual
+        Text(expected) =>
+            match value
+                Text(actual) => sql_text_order(&actual, &expected)
+                _ => SqlEqual
+        _ => SqlEqual
+
+fn sql_int_order(left: Int, right: Int) -> SqlOrder
+    if left < right
+        SqlLess
+    elsif left > right
+        SqlGreater
+    else
+        SqlEqual
+
+fn sql_float_order(left: Float, right: Float) -> SqlOrder
+    if left < right
+        SqlLess
+    elsif left > right
+        SqlGreater
+    else
+        SqlEqual
+
+fn sql_sort_order(left: &Scalar, right: &Scalar, tag: Int, descending: Bool) -> SqlOrder ! alloc
+    left_null = scalar_is_null(left)
+    right_null = scalar_is_null(right)
+    nulls_last = tag == TAG_FLOAT || tag == TAG_DOUBLE
+    ordering = SqlEqual
+    if left_null && !right_null
+        if nulls_last
+            ordering = SqlGreater
+        else
+            ordering = SqlLess
+    elsif !left_null && right_null
+        if nulls_last
+            ordering = SqlLess
+        else
+            ordering = SqlGreater
+    elsif !left_null && !right_null
+        ordering = sql_sort_values(left, right, tag)
+    if descending
+        match ordering.clone()
+            SqlLess => SqlGreater
+            SqlGreater => SqlLess
+            SqlEqual => SqlEqual
+    else
+        ordering
+
+fn sql_sort_values(left: &Scalar, right: &Scalar, tag: Int) -> SqlOrder ! alloc
+    ordering = sql_compare_values(left, right)
+    if sql_order_is_equal(ordering.clone()) && (tag == TAG_FLOAT || tag == TAG_DOUBLE)
+        left_text = scalar_to_string(left)
+        right_text = scalar_to_string(right)
+        left_negative = left_text.char(0) == 45
+        right_negative = right_text.char(0) == 45
+        if left_negative && !right_negative
+            return SqlLess
+        elsif !left_negative && right_negative
+            return SqlGreater
+    ordering
+
+fn sql_text_order(left: &String, right: &String) -> SqlOrder
+    index = 0
+    while index < left.len() && index < right.len()
+        left_byte = left.char(index)
+        right_byte = right.char(index)
+        if left_byte < right_byte
+            return SqlLess
+        elsif left_byte > right_byte
+            return SqlGreater
+        index = index + 1
+    if left.len() < right.len()
+        SqlLess
+    elsif left.len() > right.len()
+        SqlGreater
+    else
+        SqlEqual
+
+fn parse_sql_limit_integer(sql: &String, position: &mut Int) -> SqlLimitIntegerResult ! alloc
+    negative = false
+    if *position < sql.len() && sql.char(*position) == 45
+        negative = true
+        *position = *position + 1
+    if *position >= sql.len() || sql.char(*position) < 48 || sql.char(*position) > 57
+        return SqlLimitIntegerError(error_new(d"unsupported: LIMIT requires an integer constant"))
+    value = 0
+    while *position < sql.len() && sql.char(*position) >= 48 && sql.char(*position) <= 57
+        digit = sql.char(*position) - 48
+        if negative
+            if value < -922337203685477580 || (value == -922337203685477580 && digit > 8)
+                return SqlLimitIntegerError(error_new(d"unsupported: LIMIT integer is out of range"))
+            value = value * 10 - digit
+            *position = *position + 1
+        elsif !negative
+            if value > 922337203685477580 || (value == 922337203685477580 && digit > 7)
+                return SqlLimitIntegerError(error_new(d"unsupported: LIMIT integer is out of range"))
+            value = value * 10 + digit
+            *position = *position + 1
+    if *position < sql.len() && (sql.char(*position) == 46 || sql.char(*position) == 101 || sql.char(*position) == 69)
+        return SqlLimitIntegerError(error_new(d"unsupported: LIMIT requires an integer constant"))
+    SqlLimitInteger(value)
+
+fn parse_sql_literal(sql: &String, position: &mut Int) -> SqlLiteralResult ! alloc
+    skip_sql_space(sql, position)
+    if sql_keyword_at(sql, *position, &d"null")
+        *position = *position + 4
+        return SqlLiteralValue(Null)
+    if sql_keyword_at(sql, *position, &d"true")
+        *position = *position + 4
+        return SqlLiteralValue(Boolean(true))
+    if sql_keyword_at(sql, *position, &d"false")
+        *position = *position + 5
+        return SqlLiteralValue(Boolean(false))
+    if *position < sql.len() && sql.char(*position) == 39
+        *position = *position + 1
+        value = d""
+        segment_start = *position
+        closed = false
+        while *position < sql.len() && !closed
+            character = sql.char(*position)
+            if character == 39
+                value = value + sql.slice(segment_start, *position)
+                if *position < sql.len() && sql.char(*position) == 39
+                    value = value + "'"
+                    *position = *position + 2
+                    segment_start = *position
+                else
+                    *position = *position + 1
+                    closed = true
+            else
+                *position = *position + 1
+        if !closed
+            return SqlLiteralError(error_new(d"unterminated string literal"))
+        return SqlLiteralValue(Text(value))
+    negative = false
+    if *position < sql.len() && sql.char(*position) == 45
+        negative = true
+        *position = *position + 1
+    if *position >= sql.len() || sql.char(*position) < 48 || sql.char(*position) > 57
+        return SqlLiteralError(error_new(d"unsupported literal in WHERE equality"))
+    integer_value = 0
+    integer_valid = true
+    float_value = 0.0
+    nonzero_mantissa = false
+    while *position < sql.len() && sql.char(*position) >= 48 && sql.char(*position) <= 57
+        digit = sql.char(*position) - 48
+        *position = *position + 1
+        float_value = float_value * 10.0 + digit.to_float()
+        if digit != 0
+            nonzero_mantissa = true
+        if integer_valid && negative
+            if integer_value < -922337203685477580 || (integer_value == -922337203685477580 && digit > 8)
+                integer_valid = false
+            else
+                integer_value = integer_value * 10 - digit
+        elsif integer_valid
+            if integer_value > 922337203685477580 || (integer_value == 922337203685477580 && digit > 7)
+                integer_valid = false
+            else
+                integer_value = integer_value * 10 + digit
+    is_float = false
+    if *position < sql.len() && sql.char(*position) == 46
+        is_float = true
+        *position = *position + 1
+        fractional_digits = 0
+        fractional_scale = 0.1
+        while *position < sql.len() && sql.char(*position) >= 48 && sql.char(*position) <= 57
+            digit = sql.char(*position) - 48
+            float_value = float_value + digit.to_float() * fractional_scale
+            fractional_scale = fractional_scale * 0.1
+            if digit != 0
+                nonzero_mantissa = true
+            fractional_digits = fractional_digits + 1
+            *position = *position + 1
+        if fractional_digits == 0
+            return SqlLiteralError(error_new(d"unsupported: trailing decimal point"))
+    if *position < sql.len() && (sql.char(*position) == 101 || sql.char(*position) == 69)
+        is_float = true
+        *position = *position + 1
+        exponent_negative = false
+        if *position < sql.len() && (sql.char(*position) == 43 || sql.char(*position) == 45)
+            exponent_negative = sql.char(*position) == 45
+            *position = *position + 1
+        if *position >= sql.len() || sql.char(*position) < 48 || sql.char(*position) > 57
+            return SqlLiteralError(error_new(d"unsupported: invalid scientific number"))
+        exponent = 0
+        while *position < sql.len() && sql.char(*position) >= 48 && sql.char(*position) <= 57
+            exponent_digit = sql.char(*position) - 48
+            *position = *position + 1
+            if exponent < 10000
+                exponent = exponent * 10 + exponent_digit
+                if exponent > 10000
+                    exponent = 10000
+        if exponent_negative
+            exponent = 0 - exponent
+        ten = 10.0
+        float_value = float_value * ten.pow(exponent.to_float())
+    if is_float
+        if negative
+            float_value = 0.0 - float_value
+        formatted = format_float(float_value)
+        is_zero = formatted.eq(d"0.0") != 0 || formatted.eq(d"-0.0") != 0
+        if formatted.eq(d"NULL") != 0 || (is_zero && nonzero_mantissa)
+            return SqlLiteralError(error_new(d"invalid numeric literal"))
+        return SqlLiteralValue(Double(float_value))
+    if !integer_valid || (negative && integer_value == -9223372036854775808)
+        if negative
+            float_value = 0.0 - float_value
+        formatted = format_float(float_value)
+        if formatted.eq(d"NULL") != 0
+            return SqlLiteralError(error_new(d"invalid numeric literal"))
+        return SqlLiteralValue(Double(float_value))
+    SqlLiteralValue(Long(integer_value))
+
+fn sql_column_index(table: &Table, name: &String) -> Int
+    index = 0
+    while index < table.meta.column_count
+        column = table.meta.columns.get(index)
+        if sql_ascii_equal(&column.name, name)
+            return index
+        index = index + 1
+    -1
+
+fn sql_ascii_equal(left: &String, right: &String) -> Bool
+    if left.len() != right.len()
+        return false
+    index = 0
+    while index < left.len()
+        left_char = left.char(index)
+        right_char = right.char(index)
+        if left_char >= 65 && left_char <= 90
+            left_char = left_char + 32
+        if right_char >= 65 && right_char <= 90
+            right_char = right_char + 32
+        if left_char != right_char
+            return false
+        index = index + 1
+    true
+
+fn sql_identifier(sql: &String, position: &mut Int) -> SqlIdentifierResult ! alloc
+    if *position >= sql.len() || !sql_ident_start(sql.char(*position))
+        return SqlIdentifierError
+    start = *position
+    while *position < sql.len() && sql_ident_continue(sql.char(*position))
+        *position = *position + 1
+    SqlIdentifierValue(sql.slice(start, *position))

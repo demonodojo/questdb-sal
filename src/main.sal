@@ -1,0 +1,24 @@
+import "io/io.sal"
+import "qdb_sql_query.sal"
+
+fn main() -> Int ! io, alloc
+    data_dir = argv(1)
+    sql = argv(2)
+    if data_dir.len() == 0 || sql.len() == 0
+        _written = Fd.new(2).write_str(&d"usage: questdb-sal <data-dir> \"<SELECT ...>\"\n")
+        2
+    else
+        match SqlQuery.parse(&sql)
+            SqlQueryParseError(err) =>
+                _written = Fd.new(2).write_str(&err.message)
+                _newline = Fd.new(2).write_str(&d"\n")
+                1
+            SqlQueryParsed(query) =>
+                match query.run(&data_dir)
+                    SqlQueryRunError(err) =>
+                        _written = Fd.new(2).write_str(&err.message)
+                        _newline = Fd.new(2).write_str(&d"\n")
+                        1
+                    SqlQueryOutput(output) =>
+                        _written = Fd.new(1).write_str(&output)
+                        0

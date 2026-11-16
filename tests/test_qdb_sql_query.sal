@@ -1,0 +1,1250 @@
+import "../src/qdb_sql_query.sal"
+
+fn assert_query_output(sql: &String, expected: &String, code: Int) -> Int ! io, alloc
+    match SqlQuery.parse(sql)
+        SqlQueryParseError(_) => code
+        SqlQueryParsed(query) =>
+            match query.run(&d"tests/fixtures/h1")
+                SqlQueryRunError(_) => code
+                SqlQueryOutput(output) =>
+                    if output.eq(expected) == 0
+                        code
+                    else
+                        0
+
+fn assert_query_error(sql: &String, code: Int) -> Int ! io, alloc
+    match SqlQuery.parse(sql)
+        SqlQueryParseError(_) => 0
+        SqlQueryParsed(query) =>
+            match query.run(&d"tests/fixtures/h1")
+                SqlQueryRunError(_) => 0
+                SqlQueryOutput(_) => code
+
+fn main() -> Int ! io, alloc
+    null_filter = assert_query_output(&d"SELECT id FROM sensors WHERE id = NULL", &d"id\nNULL\n", 20)
+    if null_filter != 0
+        null_filter
+    else
+        integer_filter = assert_query_output(&d"SELECT id FROM sensors WHERE id = 2", &d"id\n2\n", 21)
+        if integer_filter != 0
+            integer_filter
+        else
+            boolean_filter = assert_query_output(&d"SELECT id FROM sensors WHERE ok = true", &d"id\n1\nNULL\n", 22)
+            if boolean_filter != 0
+                boolean_filter
+            else
+                text_filter = assert_query_output(&d"SELECT tag FROM sensors WHERE location = 'madrid'", &d"tag\nv1\nhéllo\n", 23)
+                if text_filter != 0
+                    text_filter
+                else
+                    check_comparators()
+
+fn check_comparators() -> Int ! io, alloc
+    greater = assert_query_output(&d"SELECT id FROM sensors WHERE id > 1", &d"id\n2\n", 30)
+    if greater != 0
+        greater
+    else
+        not_equal = assert_query_output(&d"SELECT id FROM sensors WHERE id <> 1", &d"id\n2\nNULL\n-1\n", 31)
+        if not_equal != 0
+            not_equal
+        else
+            not_equal_null = assert_query_output(&d"SELECT id FROM sensors WHERE id != NULL", &d"id\n1\n2\n-1\n", 32)
+            if not_equal_null != 0
+                not_equal_null
+            else
+                less = assert_query_output(&d"SELECT id FROM sensors WHERE id < 2", &d"id\n1\n-1\n", 33)
+                if less != 0
+                    less
+                else
+                    less_equal = assert_query_output(&d"SELECT id FROM sensors WHERE id <= 1", &d"id\n1\n-1\n", 34)
+                    if less_equal != 0
+                        less_equal
+                    else
+                        greater_equal = assert_query_output(&d"SELECT id FROM sensors WHERE id >= 2", &d"id\n2\n", 35)
+                        if greater_equal != 0
+                            greater_equal
+                        else
+                            less_null = assert_query_output(&d"SELECT id FROM sensors WHERE id < NULL", &d"id\n", 36)
+                            if less_null != 0
+                                less_null
+                            else
+                                greater_null = assert_query_output(&d"SELECT id FROM sensors WHERE id > NULL", &d"id\n", 37)
+                                if greater_null != 0
+                                    greater_null
+                                else
+                                    less_equal_null = assert_query_output(&d"SELECT id FROM sensors WHERE id <= NULL", &d"id\nNULL\n", 38)
+                                    if less_equal_null != 0
+                                        less_equal_null
+                                    else
+                                        greater_equal_null = assert_query_output(&d"SELECT id FROM sensors WHERE id >= NULL", &d"id\nNULL\n", 39)
+                                        if greater_equal_null != 0
+                                            greater_equal_null
+                                        else
+                                            text_less = assert_query_output(&d"SELECT tag FROM sensors WHERE location < 'z'", &d"tag\nv1\nhéllo\n", 40)
+                                            if text_less != 0
+                                                text_less
+                                            else
+                                                text_unicode = assert_query_output(&d"SELECT tag FROM sensors WHERE location = '東京'", &d"tag\n0123456789ABCDEF\n", 41)
+                                                if text_unicode != 0
+                                                    text_unicode
+                                                else
+                                                    check_query_surface()
+
+fn check_query_surface() -> Int ! io, alloc
+    match SqlQuery.parse(&d"select ID, note from sensors")
+        SqlQueryParseError(_) => 1
+        SqlQueryParsed(query) =>
+            if query.table_name.eq(&d"sensors") == 0
+                2
+            elsif query.columns.len() != 2
+                3
+            else
+                match query.run(&d"tests/fixtures/h1")
+                    SqlQueryRunError(_) => 4
+                    SqlQueryOutput(output) =>
+                        expected = d"id\tnote\n1\talpha\n2\tNULL\nNULL\t\n-1\tβeta\n"
+                        if output.eq(&expected) == 0
+                            5
+                        else
+                            match SqlQuery.parse(&d"SELECT * FROM sensors")
+                                SqlQueryParseError(_) => 6
+                                SqlQueryParsed(all) =>
+                                    if !all.select_all
+                                        7
+                                    else
+                                        match all.run(&d"tests/fixtures/h1")
+                                            SqlQueryRunError(_) => 8
+                                            SqlQueryOutput(all_output) =>
+                                                if all_output.len() == 0
+                                                    9
+                                                else
+                                                    match SqlQuery.parse(&d"SELECT id FROM sensors WHERE id ~~ 1")
+                                                        SqlQueryParsed(_) => 10
+                                                        SqlQueryParseError(err) =>
+                                                            if err.message.contains(d"unsupported") == 0
+                                                                11
+                                                            else
+                                                                check_in_lists()
+
+fn check_in_lists() -> Int ! io, alloc
+    two_values = assert_query_output(&d"SELECT id FROM sensors WHERE id IN (1,2)", &d"id\n1\n2\n", 50)
+    if two_values != 0
+        two_values
+    else
+        negative = assert_query_output(&d"SELECT id FROM sensors WHERE id NOT IN (1)", &d"id\n2\nNULL\n-1\n", 51)
+        if negative != 0
+            negative
+        else
+            null_item = assert_query_output(&d"SELECT id FROM sensors WHERE id IN (1,NULL)", &d"id\n1\nNULL\n", 52)
+            if null_item != 0
+                null_item
+            else
+                float_column = assert_query_output(&d"SELECT id, reading FROM sensors WHERE reading IN (0,NULL)", &d"id\treading\n2\tNULL\nNULL\t0.0\n", 53)
+                if float_column != 0
+                    float_column
+                else
+                    text_values = assert_query_output(&d"SELECT tag FROM sensors WHERE location IN ('madrid')", &d"tag\nv1\nhéllo\n", 54)
+                    if text_values != 0
+                        text_values
+                    else
+                        empty_list = assert_query_error(&d"SELECT id FROM sensors WHERE id IN ()", 55)
+                        if empty_list != 0
+                            empty_list
+                        else
+                            boolean_list = assert_query_error(&d"SELECT id FROM sensors WHERE ok IN (true)", 56)
+                            if boolean_list != 0
+                                boolean_list
+                            else
+                                check_boolean_filters()
+
+fn check_boolean_filters() -> Int ! io, alloc
+    both = assert_query_output(&d"SELECT id, flags FROM sensors WHERE id IN (1,2) AND flags IN (10)", &d"id\tflags\n1\t10\n", 60)
+    if both != 0
+        both
+    else
+        either = assert_query_output(&d"SELECT id, flags FROM sensors WHERE id IN (1) OR flags IN (0)", &d"id\tflags\n1\t10\nNULL\t0\n", 61)
+        if either != 0
+            either
+        else
+            precedence = assert_query_output(&d"SELECT id, flags, note FROM sensors WHERE id IN (1) OR flags IN (0) AND note IN ('')", &d"id\tflags\tnote\n1\t10\talpha\nNULL\t0\t\n", 62)
+            if precedence != 0
+                precedence
+            else
+                grouped = assert_query_output(&d"SELECT id FROM sensors WHERE NOT (id NOT IN (1) OR flags IN (0))", &d"id\n1\n", 63)
+                if grouped != 0
+                    grouped
+                else
+                    unclosed = unclosed_group()
+                    if unclosed != 0
+                        unclosed
+                    else
+                        check_order_by()
+
+fn check_order_by() -> Int ! io, alloc
+    ascending = assert_query_output(&d"SELECT id FROM sensors ORDER BY id", &d"id\nNULL\n-1\n1\n2\n", 70)
+    if ascending != 0
+        ascending
+    else
+        descending = assert_query_output(&d"SELECT id FROM sensors ORDER BY id DESC", &d"id\n2\n1\n-1\nNULL\n", 71)
+        if descending != 0
+            descending
+        else
+            float_descending = assert_query_output(&d"SELECT reading FROM sensors ORDER BY reading DESC", &d"reading\nNULL\n1.5\n0.0\n-0.0\n", 72)
+            if float_descending != 0
+                float_descending
+            else
+                float_ascending = assert_query_output(&d"SELECT reading FROM sensors ORDER BY reading ASC", &d"reading\n-0.0\n0.0\n1.5\nNULL\n", 73)
+                if float_ascending != 0
+                    float_ascending
+                else
+                    score_descending = assert_query_output(&d"SELECT score FROM sensors ORDER BY score DESC", &d"score\nNULL\n1.25\n0.0\n-1.5\n", 74)
+                    if score_descending != 0
+                        score_descending
+                    else
+                        ties = assert_query_output(&d"SELECT id FROM sensors ORDER BY location", &d"id\n2\n1\nNULL\n-1\n", 75)
+                        if ties != 0
+                            ties
+                        else
+                            mixed_keys = assert_query_output(&d"SELECT id FROM sensors ORDER BY location ASC, id DESC", &d"id\n2\n1\nNULL\n-1\n", 76)
+                            if mixed_keys != 0
+                                mixed_keys
+                            else
+                                descending_keys = assert_query_output(&d"SELECT id FROM sensors ORDER BY location DESC, id", &d"id\n-1\nNULL\n1\n2\n", 77)
+                                if descending_keys != 0
+                                    descending_keys
+                                else
+                                    float_keys = assert_query_output(&d"SELECT id FROM sensors ORDER BY reading DESC, id", &d"id\n2\n1\nNULL\n-1\n", 78)
+                                    if float_keys != 0
+                                        float_keys
+                                    else
+                                        text_descending = assert_query_output(&d"SELECT note FROM sensors ORDER BY note DESC", &d"note\nβeta\nalpha\n\nNULL\n", 79)
+                                        if text_descending != 0
+                                            text_descending
+                                        else
+                                            invalid_order = assert_query_error(&d"SELECT id FROM sensors ORDER BY id, missing", 80)
+                                            if invalid_order != 0
+                                                invalid_order
+                                            else
+                                                check_decimal_filters()
+
+fn check_decimal_filters() -> Int ! io, alloc
+    decimal_compare = assert_query_output(&d"SELECT reading FROM sensors WHERE reading > 0.5", &d"reading\n1.5\n", 100)
+    if decimal_compare != 0
+        decimal_compare
+    else
+        negative_zero = assert_query_output(&d"SELECT reading FROM sensors WHERE reading IN (-0.0)", &d"reading\n0.0\n-0.0\n", 101)
+        if negative_zero != 0
+            negative_zero
+        else
+            scientific = assert_query_output(&d"SELECT reading FROM sensors WHERE reading >= 1.5e0", &d"reading\n1.5\n", 102)
+            if scientific != 0
+                scientific
+            else
+                large_integer = assert_query_output(&d"SELECT reading FROM sensors WHERE reading IN (9223372036854775808)", &d"reading\n", 103)
+                if large_integer != 0
+                    large_integer
+                else
+                    minimum_integer = assert_query_output(&d"SELECT reading FROM sensors WHERE reading IN (-9223372036854775808)", &d"reading\n", 104)
+                    if minimum_integer != 0
+                        minimum_integer
+                    else
+                        float32_decimal = assert_query_output(&d"SELECT score FROM sensors WHERE score IN (1.25)", &d"score\n1.25\n", 105)
+                        if float32_decimal != 0
+                            float32_decimal
+                        else
+                            integer_decimal = assert_query_error(&d"SELECT id FROM sensors WHERE id IN (1.0)", 106)
+                            if integer_decimal != 0
+                                integer_decimal
+                            else
+                                trailing_dot = assert_query_parse_error(&d"SELECT reading FROM sensors WHERE reading = 1.", 107)
+                                if trailing_dot != 0
+                                    trailing_dot
+                                else
+                                    invalid_exponent = assert_query_parse_error(&d"SELECT reading FROM sensors WHERE reading = 1e", 108)
+                                    if invalid_exponent != 0
+                                        invalid_exponent
+                                    else
+                                        overflow = assert_query_parse_error(&d"SELECT reading FROM sensors WHERE reading = 1e9999", 109)
+                                        if overflow != 0
+                                            overflow
+                                        else
+                                            underflow = assert_query_parse_error(&d"SELECT reading FROM sensors WHERE reading = 1e-9999", 110)
+                                            if underflow != 0
+                                                underflow
+                                            else
+                                                check_is_null_predicates()
+
+fn check_is_null_predicates() -> Int ! io, alloc
+    integer_null = assert_query_output(&d"SELECT id FROM sensors WHERE id IS NULL", &d"id\nNULL\n", 110)
+    if integer_null != 0
+        integer_null
+    else
+        integer_not_null = assert_query_output(&d"SELECT id FROM sensors WHERE id IS NOT NULL", &d"id\n1\n2\n-1\n", 111)
+        if integer_not_null != 0
+            integer_not_null
+        else
+            float_null = assert_query_output(&d"SELECT reading FROM sensors WHERE reading IS NULL", &d"reading\nNULL\n", 112)
+            if float_null != 0
+                float_null
+            else
+                text_null = assert_query_output(&d"SELECT note FROM sensors WHERE note IS NULL", &d"note\nNULL\n", 113)
+                if text_null != 0
+                    text_null
+                else
+                    text_not_null = assert_query_output(&d"SELECT note FROM sensors WHERE note IS NOT NULL", &d"note\nalpha\n\nβeta\n", 114)
+                    if text_not_null != 0
+                        text_not_null
+                    else
+                        composed = assert_query_output(&d"SELECT id FROM sensors WHERE id IS NOT NULL AND flags IN (10)", &d"id\n1\n", 115)
+                        if composed != 0
+                            composed
+                        else
+                            grouped = assert_query_output(&d"SELECT id FROM sensors WHERE NOT (id IS NULL OR note IS NULL)", &d"id\n1\n-1\n", 116)
+                            if grouped != 0
+                                grouped
+                            else
+                                unknown = assert_query_error(&d"SELECT id FROM sensors WHERE missing IS NULL", 117)
+                                if unknown != 0
+                                    unknown
+                                else
+                                    missing_null = assert_query_parse_error(&d"SELECT id FROM sensors WHERE id IS NOT", 118)
+                                    if missing_null != 0
+                                        missing_null
+                                    else
+                                        check_boolean_column_predicates()
+
+fn check_boolean_column_predicates() -> Int ! io, alloc
+    true_rows = assert_query_output(&d"SELECT id FROM sensors WHERE ok", &d"id\n1\nNULL\n", 130)
+    if true_rows != 0
+        true_rows
+    else
+        negated_rows = assert_query_output(&d"SELECT id FROM sensors WHERE NOT ok", &d"id\n2\n-1\n", 131)
+        if negated_rows != 0
+            negated_rows
+        else
+            combined = assert_query_output(&d"SELECT id FROM sensors WHERE ok AND flags IN (10)", &d"id\n1\n", 132)
+            if combined != 0
+                combined
+            else
+                wrong_type = assert_query_error(&d"SELECT id FROM sensors WHERE id", 133)
+                if wrong_type != 0
+                    wrong_type
+                else
+                    unknown_column = assert_query_error(&d"SELECT id FROM sensors WHERE missing", 134)
+                    if unknown_column != 0
+                        unknown_column
+                    else
+                        check_boolean_constants()
+
+fn check_boolean_constants() -> Int ! io, alloc
+    true_literal = assert_query_output(&d"SELECT id FROM sensors WHERE true", &d"id\n1\n2\nNULL\n-1\n", 140)
+    if true_literal != 0
+        true_literal
+    else
+        false_literal = assert_query_output(&d"SELECT id FROM sensors WHERE false", &d"id\n", 141)
+        if false_literal != 0
+            false_literal
+        else
+            not_false = assert_query_output(&d"SELECT id FROM sensors WHERE NOT false", &d"id\n1\n2\nNULL\n-1\n", 142)
+            if not_false != 0
+                not_false
+            else
+                conjunction = assert_query_output(&d"SELECT id FROM sensors WHERE true AND ok", &d"id\n1\nNULL\n", 143)
+                if conjunction != 0
+                    conjunction
+                else
+                    disjunction = assert_query_output(&d"SELECT id FROM sensors WHERE false OR ok", &d"id\n1\nNULL\n", 144)
+                    if disjunction != 0
+                        disjunction
+                    else
+                        not_null = assert_query_output(&d"SELECT id FROM sensors WHERE NOT NULL", &d"id\n1\n2\nNULL\n-1\n", 145)
+                        if not_null != 0
+                            not_null
+                        else
+                            null_literal = assert_query_parse_error(&d"SELECT id FROM sensors WHERE NULL", 146)
+                            if null_literal != 0
+                                null_literal
+                            else
+                                assert_query_parse_error(&d"SELECT id FROM sensors WHERE 1", 147)
+
+fn check_limits() -> Int ! io, alloc
+    zero = assert_query_output(&d"SELECT id FROM sensors LIMIT 0", &d"id\n", 80)
+    if zero != 0
+        zero
+    else
+        short = assert_query_output(&d"SELECT id FROM sensors LIMIT 2", &d"id\n1\n2\n", 81)
+        if short != 0
+            short
+        else
+            long = assert_query_output(&d"SELECT id FROM sensors LIMIT 99", &d"id\n1\n2\nNULL\n-1\n", 82)
+            if long != 0
+                long
+            else
+                negative = assert_query_output(&d"SELECT id FROM sensors LIMIT -2", &d"id\nNULL\n-1\n", 83)
+                if negative != 0
+                    negative
+                else
+                    range = assert_query_output(&d"SELECT id FROM sensors LIMIT 1, 3", &d"id\n2\nNULL\n", 84)
+                    if range != 0
+                        range
+                    else
+                        open_start = assert_query_output(&d"SELECT id FROM sensors LIMIT ,2", &d"id\n1\n2\n", 85)
+                        if open_start != 0
+                            open_start
+                        else
+                            single_comma = assert_query_output(&d"SELECT id FROM sensors LIMIT 2,", &d"id\n1\n2\n", 86)
+                            if single_comma != 0
+                                single_comma
+                            else
+                                filtered = assert_query_output(&d"SELECT id FROM sensors WHERE flags IN (10) ORDER BY id DESC LIMIT 1", &d"id\n1\n", 87)
+                                if filtered != 0
+                                    filtered
+                                else
+                                    non_timestamp_range = assert_query_output(&d"SELECT id FROM sensors ORDER BY id LIMIT -2, 1", &d"id\n1\n2\n", 88)
+                                    if non_timestamp_range != 0
+                                        non_timestamp_range
+                                    else
+                                        timestamp_range = assert_query_error(&d"SELECT id FROM sensors LIMIT -2, 1", 89)
+                                        if timestamp_range != 0
+                                            timestamp_range
+                                        else
+                                            invalid_decimal = assert_query_parse_error(&d"SELECT id FROM sensors LIMIT 2.0", 90)
+                                            if invalid_decimal != 0
+                                                invalid_decimal
+                                            else
+                                                invalid_overflow = assert_query_parse_error(&d"SELECT id FROM sensors LIMIT 9223372036854775808", 91)
+                                                if invalid_overflow != 0
+                                                    invalid_overflow
+                                                else
+                                                    invalid_empty_range = assert_query_parse_error(&d"SELECT id FROM sensors LIMIT ,", 92)
+                                                    if invalid_empty_range != 0
+                                                        invalid_empty_range
+                                                    else
+                                                        check_projection_aliases()
+
+fn check_projection_aliases() -> Int ! io, alloc
+    single_alias = assert_query_output(&d"SELECT id AS sensor_id FROM sensors", &d"sensor_id\n1\n2\nNULL\n-1\n", 150)
+    if single_alias != 0
+        single_alias
+    else
+        multiple_aliases = assert_query_output(&d"SELECT id AS sensor_id, note AS details FROM sensors ORDER BY id DESC", &d"sensor_id\tdetails\n2\tNULL\n1\talpha\n-1\tβeta\nNULL\t\n", 151)
+        if multiple_aliases != 0
+            multiple_aliases
+        else
+            order_alias = assert_query_error(&d"SELECT id AS sensor_id FROM sensors ORDER BY sensor_id", 152)
+            if order_alias != 0
+                order_alias
+            else
+                missing_alias = assert_query_parse_error(&d"SELECT id AS FROM sensors", 153)
+                if missing_alias != 0
+                    missing_alias
+                else
+                    invalid_alias = assert_query_parse_error(&d"SELECT id AS 12 FROM sensors", 154)
+                    if invalid_alias != 0
+                        invalid_alias
+                    else
+                        check_projection_addition()
+
+fn check_projection_addition() -> Int ! io, alloc
+    id_plus_one = assert_query_output(&d"SELECT id + 1 FROM sensors", &d"id + 1\n2\n3\nNULL\n0\n", 160)
+    if id_plus_one != 0
+        id_plus_one
+    else
+        flags_plus_one = assert_query_output(&d"SELECT flags + 1 FROM sensors", &d"flags + 1\n11\nNULL\n1\n43\n", 161)
+        if flags_plus_one != 0
+            flags_plus_one
+        else
+            null_addition = assert_query_output(&d"SELECT id + NULL FROM sensors", &d"id + NULL\nNULL\nNULL\nNULL\nNULL\n", 162)
+            if null_addition != 0
+                null_addition
+            else
+                aliased_addition = assert_query_output(&d"SELECT id + 1 AS next_id FROM sensors ORDER BY id DESC", &d"next_id\n3\n2\n0\nNULL\n", 163)
+                if aliased_addition != 0
+                    aliased_addition
+                else
+                    missing_column = assert_query_error(&d"SELECT missing + 1 FROM sensors", 164)
+                    if missing_column != 0
+                        missing_column
+                    else
+                        unsupported_type = assert_query_error(&d"SELECT ok + 1 FROM sensors", 165)
+                        if unsupported_type != 0
+                            unsupported_type
+                        else
+                            check_projection_subtraction()
+
+fn check_projection_subtraction() -> Int ! io, alloc
+    id_minus_one = assert_query_output(&d"SELECT id - 1 FROM sensors", &d"id - 1\n0\n1\nNULL\n-2\n", 170)
+    if id_minus_one != 0
+        id_minus_one
+    else
+        flags_minus_one = assert_query_output(&d"SELECT flags - 1 FROM sensors", &d"flags - 1\n9\nNULL\n-1\n41\n", 171)
+        if flags_minus_one != 0
+            flags_minus_one
+        else
+            null_subtraction = assert_query_output(&d"SELECT id - NULL FROM sensors", &d"id - NULL\nNULL\nNULL\nNULL\nNULL\n", 172)
+            if null_subtraction != 0
+                null_subtraction
+            else
+                aliased_subtraction = assert_query_output(&d"SELECT id - 1 AS previous_id FROM sensors ORDER BY id DESC", &d"previous_id\n1\n0\n-2\nNULL\n", 173)
+                if aliased_subtraction != 0
+                    aliased_subtraction
+                else
+                    missing_column = assert_query_error(&d"SELECT missing - 1 FROM sensors", 174)
+                    if missing_column != 0
+                        missing_column
+                    else
+                        unsupported_type = assert_query_error(&d"SELECT ok - 1 FROM sensors", 175)
+                        if unsupported_type != 0
+                            unsupported_type
+                        else
+                            check_projection_multiplication()
+
+fn check_projection_multiplication() -> Int ! io, alloc
+    id_times_two = assert_query_output(&d"SELECT id * 2 FROM sensors", &d"id * 2\n2\n4\nNULL\n-2\n", 180)
+    if id_times_two != 0
+        id_times_two
+    else
+        flags_times_two = assert_query_output(&d"SELECT flags * 2 FROM sensors", &d"flags * 2\n20\nNULL\n0\n84\n", 181)
+        if flags_times_two != 0
+            flags_times_two
+        else
+            reading_times_zero = assert_query_output(&d"SELECT reading * 0 FROM sensors", &d"reading * 0\n0.0\nNULL\n0.0\n-0.0\n", 182)
+            if reading_times_zero != 0
+                reading_times_zero
+            else
+                null_multiplication = assert_query_output(&d"SELECT id * NULL FROM sensors", &d"id * NULL\nNULL\nNULL\nNULL\nNULL\n", 183)
+                if null_multiplication != 0
+                    null_multiplication
+                else
+                    negative_literal = assert_query_output(&d"SELECT id * -2 FROM sensors", &d"id * -2\n-2\n-4\nNULL\n2\n", 184)
+                    if negative_literal != 0
+                        negative_literal
+                    else
+                        aliased_multiplication = assert_query_output(&d"SELECT id * 2 AS doubled_id FROM sensors ORDER BY id DESC", &d"doubled_id\n4\n2\n-2\nNULL\n", 185)
+                        if aliased_multiplication != 0
+                            aliased_multiplication
+                        else
+                            missing_column = assert_query_error(&d"SELECT missing * 2 FROM sensors", 186)
+                            if missing_column != 0
+                                missing_column
+                            else
+                                unsupported_type = assert_query_error(&d"SELECT ok * 2 FROM sensors", 187)
+                                if unsupported_type != 0
+                                    unsupported_type
+                                else
+                                    check_projection_division()
+
+fn check_projection_division() -> Int ! io, alloc
+    id_divided = assert_query_output(&d"SELECT id / 2 FROM sensors", &d"id / 2\n0\n1\nNULL\n0\n", 190)
+    if id_divided != 0
+        id_divided
+    else
+        flags_divided = assert_query_output(&d"SELECT flags / 2 FROM sensors", &d"flags / 2\n5\nNULL\n0\n21\n", 191)
+        if flags_divided != 0
+            flags_divided
+        else
+            reading_divided = assert_query_output(&d"SELECT reading / 2 FROM sensors", &d"reading / 2\n0.75\nNULL\n0.0\n-0.0\n", 192)
+            if reading_divided != 0
+                reading_divided
+            else
+                zero_divisor = assert_query_output(&d"SELECT id / 0 FROM sensors", &d"id / 0\nNULL\nNULL\nNULL\nNULL\n", 193)
+                if zero_divisor != 0
+                    zero_divisor
+                else
+                    double_zero_divisor = assert_query_output(&d"SELECT reading / 0.0 FROM sensors", &d"reading / 0.0\nNULL\nNULL\nNULL\nNULL\n", 194)
+                    if double_zero_divisor != 0
+                        double_zero_divisor
+                    else
+                        null_divisor = assert_query_output(&d"SELECT id / NULL FROM sensors", &d"id / NULL\nNULL\nNULL\nNULL\nNULL\n", 195)
+                        if null_divisor != 0
+                            null_divisor
+                        else
+                            non_finite_division = assert_query_output(&d"SELECT reading / 1e-309 FROM sensors", &d"reading / 1e-309\nNULL\nNULL\n0.0\n-0.0\n", 196)
+                            if non_finite_division != 0
+                                non_finite_division
+                            else
+                                aliased_division = assert_query_output(&d"SELECT id / 2 AS half_id FROM sensors ORDER BY id DESC", &d"half_id\n1\n0\n0\nNULL\n", 197)
+                                if aliased_division != 0
+                                    aliased_division
+                                else
+                                    missing_column = assert_query_error(&d"SELECT missing / 2 FROM sensors", 198)
+                                    if missing_column != 0
+                                        missing_column
+                                    else
+                                        unsupported_type = assert_query_error(&d"SELECT ok / 2 FROM sensors", 199)
+                                        if unsupported_type != 0
+                                            unsupported_type
+                                        else
+                                            check_projection_modulo()
+
+fn check_projection_modulo() -> Int ! io, alloc
+    id_modulo = assert_query_output(&d"SELECT id % 2 FROM sensors", &d"id % 2\n1\n0\nNULL\n-1\n", 200)
+    if id_modulo != 0
+        id_modulo
+    else
+        flags_modulo = assert_query_output(&d"SELECT flags % 2 FROM sensors", &d"flags % 2\n0\nNULL\n0\n0\n", 201)
+        if flags_modulo != 0
+            flags_modulo
+        else
+            reading_modulo = assert_query_output(&d"SELECT reading % 2 FROM sensors", &d"reading % 2\n1.5\nNULL\n0.0\n-0.0\n", 202)
+            if reading_modulo != 0
+                reading_modulo
+            else
+                zero_divisor = assert_query_output(&d"SELECT id % 0 FROM sensors", &d"id % 0\nNULL\nNULL\nNULL\nNULL\n", 203)
+                if zero_divisor != 0
+                    zero_divisor
+                else
+                    double_zero_divisor = assert_query_output(&d"SELECT reading % 0.0 FROM sensors", &d"reading % 0.0\nNULL\nNULL\nNULL\nNULL\n", 204)
+                    if double_zero_divisor != 0
+                        double_zero_divisor
+                    else
+                        null_divisor = assert_query_output(&d"SELECT id % NULL FROM sensors", &d"id % NULL\nNULL\nNULL\nNULL\nNULL\n", 205)
+                        if null_divisor != 0
+                            null_divisor
+                        else
+                            negative_divisor = assert_query_output(&d"SELECT id % -2 FROM sensors", &d"id % -2\n1\n0\nNULL\n-1\n", 206)
+                            if negative_divisor != 0
+                                negative_divisor
+                            else
+                                aliased_modulo = assert_query_output(&d"SELECT id % 2 AS parity FROM sensors ORDER BY id DESC", &d"parity\n0\n1\n-1\nNULL\n", 207)
+                                if aliased_modulo != 0
+                                    aliased_modulo
+                                else
+                                    missing_column = assert_query_error(&d"SELECT missing % 2 FROM sensors", 208)
+                                    if missing_column != 0
+                                        missing_column
+                                    else
+                                        unsupported_type = assert_query_error(&d"SELECT ok % 2 FROM sensors", 209)
+                                        if unsupported_type != 0
+                                            unsupported_type
+                                        else
+                                            check_projection_bitand()
+
+fn check_projection_bitand() -> Int ! io, alloc
+    id_and_id = assert_query_output(&d"SELECT id & id FROM sensors", &d"id & id\n1\n2\nNULL\n-1\n", 220)
+    if id_and_id != 0
+        id_and_id
+    else
+        flags_and_flags = assert_query_output(&d"SELECT flags & flags FROM sensors", &d"flags & flags\n10\nNULL\n0\n42\n", 221)
+        if flags_and_flags != 0
+            flags_and_flags
+        else
+            id_and_flags = assert_query_output(&d"SELECT id & flags FROM sensors", &d"id & flags\n0\nNULL\nNULL\n42\n", 222)
+            if id_and_flags != 0
+                id_and_flags
+            else
+                flags_and_id = assert_query_output(&d"SELECT flags & id FROM sensors", &d"flags & id\n0\nNULL\nNULL\n42\n", 223)
+                if flags_and_id != 0
+                    flags_and_id
+                else
+                    no_rows = assert_query_output(&d"SELECT id & id FROM sensors WHERE id > 100", &d"id & id\n", 224)
+                    if no_rows != 0
+                        no_rows
+                    else
+                        alias_order = assert_query_output(&d"SELECT id & flags AS combined FROM sensors ORDER BY id DESC", &d"combined\nNULL\n0\n42\nNULL\n", 225)
+                        if alias_order != 0
+                            alias_order
+                        else
+                            missing_column = assert_query_error(&d"SELECT id & missing FROM sensors", 226)
+                            if missing_column != 0
+                                missing_column
+                            else
+                                unsupported_type = assert_query_error(&d"SELECT id & reading FROM sensors", 227)
+                                if unsupported_type != 0
+                                    unsupported_type
+                                else
+                                    unsupported_literal = match SqlQuery.parse(&d"SELECT id & 1 FROM sensors")
+                                        SqlQueryParseError(_) => 0
+                                        SqlQueryParsed(_) => 228
+                                    if unsupported_literal != 0
+                                        unsupported_literal
+                                    else
+                                        null_pair = assert_query_output(&d"SELECT flags & id FROM sensors WHERE id = 2", &d"flags & id\nNULL\n", 229)
+                                        if null_pair != 0
+                                            null_pair
+                                        else
+                                            check_projection_bitor()
+
+fn check_projection_bitor() -> Int ! io, alloc
+    id_or_id = assert_query_output(&d"SELECT id | id FROM sensors", &d"id | id\n1\n2\nNULL\n-1\n", 230)
+    if id_or_id != 0
+        id_or_id
+    else
+        flags_or_flags = assert_query_output(&d"SELECT flags | flags FROM sensors", &d"flags | flags\n10\nNULL\n0\n42\n", 231)
+        if flags_or_flags != 0
+            flags_or_flags
+        else
+            id_or_flags = assert_query_output(&d"SELECT id | flags FROM sensors", &d"id | flags\n11\nNULL\nNULL\n-1\n", 232)
+            if id_or_flags != 0
+                id_or_flags
+            else
+                flags_or_id = assert_query_output(&d"SELECT flags | id FROM sensors", &d"flags | id\n11\nNULL\nNULL\n-1\n", 233)
+                if flags_or_id != 0
+                    flags_or_id
+                else
+                    no_rows = assert_query_output(&d"SELECT id | id FROM sensors WHERE id > 100", &d"id | id\n", 234)
+                    if no_rows != 0
+                        no_rows
+                    else
+                        logical_or = assert_query_output(&d"SELECT id | flags FROM sensors WHERE id = 1 OR flags = 0", &d"id | flags\n11\nNULL\n", 235)
+                        if logical_or != 0
+                            logical_or
+                        else
+                            alias_order = assert_query_output(&d"SELECT id | flags AS combined FROM sensors ORDER BY id DESC", &d"combined\nNULL\n11\n-1\nNULL\n", 236)
+                            if alias_order != 0
+                                alias_order
+                            else
+                                missing_column = assert_query_error(&d"SELECT id | missing FROM sensors", 237)
+                                if missing_column != 0
+                                    missing_column
+                                else
+                                    unsupported_type = assert_query_error(&d"SELECT id | reading FROM sensors", 238)
+                                    if unsupported_type != 0
+                                        unsupported_type
+                                    else
+                                        unsupported_literal = assert_query_parse_error(&d"SELECT id | 1 FROM sensors", 239)
+                                        if unsupported_literal != 0
+                                            unsupported_literal
+                                        else
+                                            check_projection_bitxor()
+
+fn check_projection_bitxor() -> Int ! io, alloc
+    id_xor_id = assert_query_output(&d"SELECT id ^ id FROM sensors", &d"id ^ id\n0\n0\nNULL\n0\n", 240)
+    if id_xor_id != 0
+        id_xor_id
+    else
+        flags_xor_flags = assert_query_output(&d"SELECT flags ^ flags FROM sensors", &d"flags ^ flags\n0\nNULL\n0\n0\n", 241)
+        if flags_xor_flags != 0
+            flags_xor_flags
+        else
+            id_xor_flags = assert_query_output(&d"SELECT id ^ flags FROM sensors", &d"id ^ flags\n11\nNULL\nNULL\n-43\n", 242)
+            if id_xor_flags != 0
+                id_xor_flags
+            else
+                flags_xor_id = assert_query_output(&d"SELECT flags ^ id FROM sensors", &d"flags ^ id\n11\nNULL\nNULL\n-43\n", 243)
+                if flags_xor_id != 0
+                    flags_xor_id
+                else
+                    no_rows = assert_query_output(&d"SELECT id ^ id FROM sensors WHERE id > 100", &d"id ^ id\n", 244)
+                    if no_rows != 0
+                        no_rows
+                    else
+                        alias_order = assert_query_output(&d"SELECT id ^ flags AS difference FROM sensors ORDER BY id DESC", &d"difference\nNULL\n11\n-43\nNULL\n", 245)
+                        if alias_order != 0
+                            alias_order
+                        else
+                            missing_column = assert_query_error(&d"SELECT id ^ missing FROM sensors", 246)
+                            if missing_column != 0
+                                missing_column
+                            else
+                                unsupported_type = assert_query_error(&d"SELECT id ^ reading FROM sensors", 247)
+                                if unsupported_type != 0
+                                    unsupported_type
+                                else
+                                    unsupported_literal = assert_query_parse_error(&d"SELECT id ^ 1 FROM sensors", 248)
+                                    if unsupported_literal != 0
+                                        unsupported_literal
+                                    else
+                                        check_projection_column_eq()
+
+fn check_projection_column_eq() -> Int ! io, alloc
+    id_equal = assert_query_output(&d"SELECT id = id FROM sensors", &d"id = id\ntrue\ntrue\ntrue\ntrue\n", 250)
+    if id_equal != 0
+        id_equal
+    else
+        int_long_not_equal = assert_query_output(&d"SELECT id = flags FROM sensors", &d"id = flags\nfalse\nfalse\nfalse\nfalse\n", 251)
+        if int_long_not_equal != 0
+            int_long_not_equal
+        else
+            reverse_not_equal = assert_query_output(&d"SELECT flags = id FROM sensors", &d"flags = id\nfalse\nfalse\nfalse\nfalse\n", 252)
+            if reverse_not_equal != 0
+                reverse_not_equal
+            else
+                text_equal = assert_query_output(&d"SELECT note = note FROM sensors", &d"note = note\ntrue\ntrue\ntrue\ntrue\n", 253)
+                if text_equal != 0
+                    text_equal
+                else
+                    no_rows = assert_query_output(&d"SELECT id = id FROM sensors WHERE id > 100", &d"id = id\n", 254)
+                    if no_rows != 0
+                        no_rows
+                    else
+                        alias_order = assert_query_output(&d"SELECT id = flags AS matches FROM sensors ORDER BY id DESC", &d"matches\nfalse\nfalse\nfalse\nfalse\n", 255)
+                        if alias_order != 0
+                            alias_order
+                        else
+                            missing_column = assert_query_error(&d"SELECT id = missing FROM sensors", 256)
+                            if missing_column != 0
+                                missing_column
+                            else
+                                unsupported_type = assert_query_error(&d"SELECT id = ok FROM sensors", 257)
+                                if unsupported_type != 0
+                                    unsupported_type
+                                else
+                                    check_projection_column_neq()
+
+fn check_projection_column_neq() -> Int ! io, alloc
+    id_not_equal = assert_query_output(&d"SELECT id <> id FROM sensors", &d"id <> id\nfalse\nfalse\nfalse\nfalse\n", 260)
+    if id_not_equal != 0
+        id_not_equal
+    else
+        id_int_not_equal = assert_query_output(&d"SELECT id <> flags FROM sensors", &d"id <> flags\ntrue\ntrue\ntrue\ntrue\n", 261)
+        if id_int_not_equal != 0
+            id_int_not_equal
+        else
+            reverse_not_equal = assert_query_output(&d"SELECT flags <> id FROM sensors", &d"flags <> id\ntrue\ntrue\ntrue\ntrue\n", 262)
+            if reverse_not_equal != 0
+                reverse_not_equal
+            else
+                text_not_equal = assert_query_output(&d"SELECT note <> note FROM sensors", &d"note <> note\nfalse\nfalse\nfalse\nfalse\n", 263)
+                if text_not_equal != 0
+                    text_not_equal
+                else
+                    no_rows = assert_query_output(&d"SELECT id <> id FROM sensors WHERE id > 100", &d"id <> id\n", 264)
+                    if no_rows != 0
+                        no_rows
+                    else
+                        alias_order = assert_query_output(&d"SELECT id <> flags AS differs FROM sensors ORDER BY id DESC", &d"differs\ntrue\ntrue\ntrue\ntrue\n", 265)
+                        if alias_order != 0
+                            alias_order
+                        else
+                            missing_column = assert_query_error(&d"SELECT id <> missing FROM sensors", 266)
+                            if missing_column != 0
+                                missing_column
+                            else
+                                unsupported_type = assert_query_error(&d"SELECT id <> ok FROM sensors", 267)
+                                if unsupported_type != 0
+                                    unsupported_type
+                                else
+                                    check_projection_column_bang_neq()
+
+fn check_projection_column_bang_neq() -> Int ! io, alloc
+    id_not_equal = assert_query_output(&d"SELECT id != id FROM sensors", &d"id != id\nfalse\nfalse\nfalse\nfalse\n", 270)
+    if id_not_equal != 0
+        id_not_equal
+    else
+        id_int_not_equal = assert_query_output(&d"SELECT id != flags FROM sensors", &d"id != flags\ntrue\ntrue\ntrue\ntrue\n", 271)
+        if id_int_not_equal != 0
+            id_int_not_equal
+        else
+            reverse_not_equal = assert_query_output(&d"SELECT flags != id FROM sensors", &d"flags != id\ntrue\ntrue\ntrue\ntrue\n", 272)
+            if reverse_not_equal != 0
+                reverse_not_equal
+            else
+                text_not_equal = assert_query_output(&d"SELECT note != note FROM sensors", &d"note != note\nfalse\nfalse\nfalse\nfalse\n", 273)
+                if text_not_equal != 0
+                    text_not_equal
+                else
+                    no_rows = assert_query_output(&d"SELECT id != id FROM sensors WHERE id > 100", &d"id != id\n", 274)
+                    if no_rows != 0
+                        no_rows
+                    else
+                        alias_order = assert_query_output(&d"SELECT id != flags AS differs FROM sensors ORDER BY id DESC", &d"differs\ntrue\ntrue\ntrue\ntrue\n", 275)
+                        if alias_order != 0
+                            alias_order
+                        else
+                            missing_column = assert_query_error(&d"SELECT id != missing FROM sensors", 276)
+                            if missing_column != 0
+                                missing_column
+                            else
+                                unsupported_type = assert_query_error(&d"SELECT id != ok FROM sensors", 277)
+                                if unsupported_type != 0
+                                    unsupported_type
+                                else
+                                    check_projection_string_cast()
+
+fn check_projection_string_cast() -> Int ! io, alloc
+    id_cast = assert_query_output(&d"SELECT id::string FROM sensors", &d"id::string\n1\n2\nNULL\n-1\n", 280)
+    if id_cast != 0
+        id_cast
+    else
+        flags_cast = assert_query_output(&d"SELECT flags::string FROM sensors", &d"flags::string\n10\nNULL\n0\n42\n", 281)
+        if flags_cast != 0
+            flags_cast
+        else
+            note_cast = assert_query_output(&d"SELECT note::string FROM sensors", &d"note::string\nalpha\nNULL\n\nβeta\n", 282)
+            if note_cast != 0
+                note_cast
+            else
+                check_string_cast_small_tags()
+
+fn check_string_cast_small_tags() -> Int ! io, alloc
+    boolean_cast = assert_query_output(&d"SELECT ok::string FROM sensors", &d"ok::string\ntrue\nfalse\ntrue\nfalse\n", 289)
+    if boolean_cast != 0
+        boolean_cast
+    else
+        byte_cast = assert_query_output(&d"SELECT b::string FROM sensors", &d"b::string\n3\n0\n-128\n1\n", 290)
+        if byte_cast != 0
+            byte_cast
+        else
+            short_cast = assert_query_output(&d"SELECT code::string FROM sensors", &d"code::string\n7\n0\n-32768\n1\n", 291)
+            if short_cast != 0
+                short_cast
+            else
+                char_cast = assert_query_output(&d"SELECT ch::string FROM sensors", &d"ch::string\nA\nNULL\nβ\n東\n", 292)
+                if char_cast != 0
+                    char_cast
+                else
+                    check_string_cast_float_tags()
+
+fn check_string_cast_float_tags() -> Int ! io, alloc
+    double_cast = assert_query_output(&d"SELECT reading::string FROM sensors", &d"reading::string\n1.5\nNULL\n0.0\n-0.0\n", 293)
+    if double_cast != 0
+        double_cast
+    else
+        float_cast = assert_query_output(&d"SELECT score::string FROM sensors", &d"score::string\n1.25\nNULL\n0.0\n-1.5\n", 294)
+        if float_cast != 0
+            float_cast
+        else
+            check_string_cast_temporal_tags()
+
+fn check_string_cast_temporal_tags() -> Int ! io, alloc
+    date_cast = assert_query_output(&d"SELECT day::string FROM sensors", &d"day::string\n2020-01-02T00:00:00.000Z\nNULL\n1970-01-01T00:00:00.000Z\n2020-06-15T12:30:00.000Z\n", 295)
+    if date_cast != 0
+        date_cast
+    else
+        timestamp_cast = assert_query_output(&d"SELECT ts::string FROM sensors", &d"ts::string\n2020-01-02T03:04:05.000000Z\n2020-01-02T03:04:06.000000Z\n2020-01-02T03:04:07.000000Z\n2020-01-02T03:04:08.000000Z\n", 296)
+        if timestamp_cast != 0
+            timestamp_cast
+        else
+            check_string_cast_edges()
+
+fn check_string_cast_edges() -> Int ! io, alloc
+    empty_cast = assert_query_output(&d"SELECT id::string FROM sensors WHERE id > 100", &d"id::string\n", 283)
+    if empty_cast != 0
+        empty_cast
+    else
+        alias_cast = assert_query_output(&d"SELECT id::string AS id_text FROM sensors ORDER BY id DESC", &d"id_text\n2\n1\n-1\nNULL\n", 284)
+        if alias_cast != 0
+            alias_cast
+        else
+            case_label = assert_query_output(&d"SELECT id::STRING FROM sensors WHERE id = 1", &d"id::STRING\n1\n", 285)
+            if case_label != 0
+                case_label
+            else
+                missing_column = assert_query_error(&d"SELECT missing::string FROM sensors", 286)
+                if missing_column != 0
+                    missing_column
+                else
+                    unsupported_type = assert_query_error(&d"SELECT id::date FROM sensors", 288)
+                    if unsupported_type != 0
+                        unsupported_type
+                    else
+                        check_projection_long_cast()
+
+fn assert_long_text(text: &String, expected: Int, code: Int) -> Int
+    match sql_parse_long_text(text)
+        Present(value) =>
+            if value == expected
+                0
+            else
+                code
+        Missing => code
+
+fn assert_long_text_invalid(text: &String, code: Int) -> Int
+    match sql_parse_long_text(text)
+        Present(_) => code
+        Missing => 0
+
+fn check_projection_long_cast() -> Int ! io, alloc
+    id_cast = assert_query_output(&d"SELECT id::long FROM sensors", &d"id::long\n1\n2\nNULL\n-1\n", 300)
+    if id_cast != 0
+        id_cast
+    else
+        flags_cast = assert_query_output(&d"SELECT flags::long FROM sensors", &d"flags::long\n10\nNULL\n0\n42\n", 301)
+        if flags_cast != 0
+            flags_cast
+        else
+            note_cast = assert_query_output(&d"SELECT note::long FROM sensors", &d"note::long\nNULL\nNULL\nNULL\nNULL\n", 302)
+            if note_cast != 0
+                note_cast
+            else
+                check_long_cast_small_tags()
+
+fn check_long_cast_small_tags() -> Int ! io, alloc
+    byte_cast = assert_query_output(&d"SELECT b::long FROM sensors", &d"b::long\n3\n0\n-128\n1\n", 319)
+    if byte_cast != 0
+        byte_cast
+    else
+        short_cast = assert_query_output(&d"SELECT code::long FROM sensors", &d"code::long\n7\n0\n-32768\n1\n", 320)
+        if short_cast != 0
+            short_cast
+        else
+            char_cast = assert_query_output(&d"SELECT ch::long FROM sensors", &d"ch::long\n65\n0\n946\n26481\n", 321)
+            if char_cast != 0
+                char_cast
+            else
+                check_long_cast_numeric_tags()
+
+fn check_long_cast_numeric_tags() -> Int ! io, alloc
+    boolean_cast = assert_query_output(&d"SELECT ok::long FROM sensors", &d"ok::long\n1\n0\n1\n0\n", 303)
+    if boolean_cast != 0
+        boolean_cast
+    else
+        reading_cast = assert_query_output(&d"SELECT reading::long FROM sensors", &d"reading::long\n1\nNULL\n0\n0\n", 304)
+        if reading_cast != 0
+            reading_cast
+        else
+            score_cast = assert_query_output(&d"SELECT score::long FROM sensors", &d"score::long\n1\nNULL\n0\n-1\n", 305)
+            if score_cast != 0
+                score_cast
+            else
+                date_cast = assert_query_output(&d"SELECT day::long FROM sensors", &d"day::long\n1577923200000\nNULL\n0\n1592224200000\n", 306)
+                if date_cast != 0
+                    date_cast
+                else
+                    timestamp_cast = assert_query_output(&d"SELECT ts::long FROM sensors WHERE ts = '2020-01-02T03:04:05.000000Z'", &d"ts::long\n1577934245000000\n", 307)
+                    if timestamp_cast != 0
+                        timestamp_cast
+                    else
+                        check_long_cast_edges()
+
+fn check_long_cast_edges() -> Int ! io, alloc
+    empty_cast = assert_query_output(&d"SELECT id::long FROM sensors WHERE id > 100", &d"id::long\n", 308)
+    if empty_cast != 0
+        empty_cast
+    else
+        alias_cast = assert_query_output(&d"SELECT id::long AS id_long FROM sensors ORDER BY id DESC", &d"id_long\n2\n1\n-1\nNULL\n", 309)
+        if alias_cast != 0
+            alias_cast
+        else
+            missing_column = assert_query_error(&d"SELECT missing::long FROM sensors", 310)
+            if missing_column != 0
+                missing_column
+            else
+                unknown_cast = assert_query_error(&d"SELECT id::date FROM sensors", 311)
+                if unknown_cast != 0
+                    unknown_cast
+                else
+                    check_long_text_parser()
+
+fn check_long_text_parser() -> Int ! io, alloc
+    max_value = assert_long_text(&d"9223372036854775807", 9223372036854775807, 312)
+    if max_value != 0
+        max_value
+    else
+        min_value = assert_long_text(&d"-9223372036854775808", LONG_NULL, 313)
+        if min_value != 0
+            min_value
+        else
+            plus_value = assert_long_text(&d"+42", 42, 314)
+            if plus_value != 0
+                plus_value
+            else
+                too_large = assert_long_text_invalid(&d"9223372036854775808", 315)
+                if too_large != 0
+                    too_large
+                else
+                    too_small = assert_long_text_invalid(&d"-9223372036854775809", 316)
+                    if too_small != 0
+                        too_small
+                    else
+                        whitespace = assert_long_text_invalid(&d" 42", 317)
+                        if whitespace != 0
+                            whitespace
+                        else
+                            invalid = assert_long_text_invalid(&d"+", 318)
+                            if invalid != 0
+                                invalid
+                            else
+                                check_projection_int_cast()
+
+fn check_projection_int_cast() -> Int ! io, alloc
+    id_cast = assert_query_output(&d"SELECT id::int FROM sensors", &d"id::int\n1\n2\nNULL\n-1\n", 330)
+    if id_cast != 0
+        id_cast
+    else
+        flags_cast = assert_query_output(&d"SELECT flags::int FROM sensors", &d"flags::int\n10\nNULL\n0\n42\n", 331)
+        if flags_cast != 0
+            flags_cast
+        else
+            note_cast = assert_query_output(&d"SELECT note::int FROM sensors", &d"note::int\nNULL\nNULL\nNULL\nNULL\n", 332)
+            if note_cast != 0
+                note_cast
+            else
+                double_cast = assert_query_output(&d"SELECT reading::int FROM sensors", &d"reading::int\n1\nNULL\n0\n0\n", 347)
+                if double_cast != 0
+                    double_cast
+                else
+                    float_cast = assert_query_output(&d"SELECT score::int FROM sensors", &d"score::int\n1\nNULL\n0\n-1\n", 348)
+                    if float_cast != 0
+                        float_cast
+                    else
+                        date_cast = assert_query_output(&d"SELECT day::int FROM sensors", &d"day::int\n1670202368\nNULL\n0\n-1208666816\n", 349)
+                        if date_cast != 0
+                            date_cast
+                        else
+                            timestamp_cast = assert_query_output(&d"SELECT ts::int FROM sensors", &d"ts::int\n1915155264\n1916155264\n1917155264\n1918155264\n", 350)
+                            if timestamp_cast != 0
+                                timestamp_cast
+                            else
+                                check_int_cast_edges()
+
+fn check_int_cast_edges() -> Int ! io, alloc
+    empty_cast = assert_query_output(&d"SELECT id::int FROM sensors WHERE id > 100", &d"id::int\n", 333)
+    if empty_cast != 0
+        empty_cast
+    else
+        alias_cast = assert_query_output(&d"SELECT id::INT AS id_int FROM sensors ORDER BY id DESC", &d"id_int\n2\n1\n-1\nNULL\n", 334)
+        if alias_cast != 0
+            alias_cast
+        else
+            missing_column = assert_query_error(&d"SELECT missing::int FROM sensors", 335)
+            if missing_column != 0
+                missing_column
+            else
+                unsupported_column = assert_query_error(&d"SELECT location::int FROM sensors", 336)
+                if unsupported_column != 0
+                    unsupported_column
+                else
+                    check_int_cast_boundaries()
+
+fn assert_int_cast(text: &String, expected: &Scalar, code: Int) -> Int ! alloc
+    match sql_parse_long_text(text)
+        Present(number) =>
+            actual = sql_int_cast_integer(number)
+            actual_text = scalar_to_string(&actual)
+            expected_text = scalar_to_string(expected)
+            if actual_text.eq(&expected_text) != 0
+                0
+            else
+                code
+        Missing => code
+
+fn check_int_cast_boundaries() -> Int ! io, alloc
+    min_valid = assert_int_cast(&d"-2147483647", &IntValue(-2147483647), 337)
+    if min_valid != 0
+        min_valid
+    else
+        sentinel = assert_int_cast(&d"-2147483648", &Null, 338)
+        if sentinel != 0
+            sentinel
+        else
+            wrapped_max = assert_int_cast(&d"2147483648", &Null, 339)
+            if wrapped_max != 0
+                wrapped_max
+            else
+                wrapped_positive = assert_int_cast(&d"4294967295", &IntValue(-1), 340)
+                if wrapped_positive != 0
+                    wrapped_positive
+                else
+                    wrapped_negative = assert_int_cast(&d"-4294967297", &IntValue(-1), 341)
+                    if wrapped_negative != 0
+                        wrapped_negative
+                    else
+                        float_wrap = sql_int_cast_float(2147483648.0)
+                        if scalar_is_null(&float_wrap)
+                            342
+                        else
+                            float_min = sql_int_cast_float(-2147483648.0)
+                            if !scalar_is_null(&float_min)
+                                343
+                            else
+                                float_wraparound = sql_int_cast_float(4294967295.0)
+                                if scalar_to_string(&float_wraparound).eq(&d"-1") == 0
+                                    344
+                                else
+                                    float_positive_edge = sql_int_cast_float(2147483647.9)
+                                    if scalar_to_string(&float_positive_edge).eq(&d"2147483647") == 0
+                                        345
+                                    else
+                                        float_negative_wrap = sql_int_cast_float(-2147483649.0)
+                                        if scalar_to_string(&float_negative_wrap).eq(&d"2147483647") == 0
+                                            346
+                                        else
+                                            check_projection_double_cast()
+
+fn check_projection_double_cast() -> Int ! io, alloc
+    id_cast = assert_query_output(&d"SELECT id::double FROM sensors", &d"id::double\n1.0\n2.0\nNULL\n-1.0\n", 360)
+    if id_cast != 0
+        id_cast
+    else
+        flags_cast = assert_query_output(&d"SELECT flags::double FROM sensors", &d"flags::double\n10.0\nNULL\n0.0\n42.0\n", 361)
+        if flags_cast != 0
+            flags_cast
+        else
+            note_cast = assert_query_output(&d"SELECT note::double FROM sensors", &d"note::double\nNULL\nNULL\nNULL\nNULL\n", 362)
+            if note_cast != 0
+                note_cast
+            else
+                reading_cast = assert_query_output(&d"SELECT reading::double FROM sensors", &d"reading::double\n1.5\nNULL\n0.0\n-0.0\n", 363)
+                if reading_cast != 0
+                    reading_cast
+                else
+                    check_double_cast_tags()
+
+fn check_double_cast_tags() -> Int ! io, alloc
+    boolean_cast = assert_query_output(&d"SELECT ok::double FROM sensors", &d"ok::double\n1.0\n0.0\n1.0\n0.0\n", 364)
+    if boolean_cast != 0
+        boolean_cast
+    else
+        byte_cast = assert_query_output(&d"SELECT b::double FROM sensors", &d"b::double\n3.0\n0.0\n-128.0\n1.0\n", 365)
+        if byte_cast != 0
+            byte_cast
+        else
+            short_cast = assert_query_output(&d"SELECT code::double FROM sensors", &d"code::double\n7.0\n0.0\n-32768.0\n1.0\n", 366)
+            if short_cast != 0
+                short_cast
+            else
+                char_cast = assert_query_output(&d"SELECT ch::double FROM sensors", &d"ch::double\n65.0\n0.0\n946.0\n26481.0\n", 367)
+                if char_cast != 0
+                    char_cast
+                else
+                    check_double_cast_temporal()
+
+fn check_double_cast_temporal() -> Int ! io, alloc
+    date_cast = assert_query_output(&d"SELECT day::double FROM sensors", &d"day::double\n1577923200000.0\nNULL\n0.0\n1592224200000.0\n", 368)
+    if date_cast != 0
+        date_cast
+    else
+        timestamp_cast = assert_query_output(&d"SELECT ts::double FROM sensors", &d"ts::double\n1577934245000000.0\n1577934246000000.0\n1577934247000000.0\n1577934248000000.0\n", 369)
+        if timestamp_cast != 0
+            timestamp_cast
+        else
+            empty_cast = assert_query_output(&d"SELECT id::double FROM sensors WHERE id > 100", &d"id::double\n", 370)
+            if empty_cast != 0
+                empty_cast
+            else
+                alias_cast = assert_query_output(&d"SELECT id::DOUBLE AS id_double FROM sensors ORDER BY id DESC", &d"id_double\n2.0\n1.0\n-1.0\nNULL\n", 371)
+                if alias_cast != 0
+                    alias_cast
+                else
+                    missing_column = assert_query_error(&d"SELECT missing::double FROM sensors", 372)
+                    if missing_column != 0
+                        missing_column
+                    else
+                        unsupported_column = assert_query_error(&d"SELECT location::double FROM sensors", 373)
+                        if unsupported_column != 0
+                            unsupported_column
+                        else
+                            check_double_text_cast()
+
+fn check_double_text_cast() -> Int ! alloc
+    number = sql_project_double_cast(&Text(d"+42.5"))
+    if scalar_to_string(&number).eq(&d"42.5") == 0
+        return 374
+    negative_zero = sql_project_double_cast(&Text(d"-0.0"))
+    if scalar_to_string(&negative_zero).eq(&d"-0.0") == 0
+        return 375
+    exponent = sql_project_double_cast(&Text(d"1e3"))
+    if scalar_to_string(&exponent).eq(&d"1000.0") == 0
+        return 376
+    partial = sql_project_double_cast(&Text(d"12abc"))
+    if !scalar_is_null(&partial)
+        return 377
+    whitespace = sql_project_double_cast(&Text(d" 12"))
+    if !scalar_is_null(&whitespace)
+        return 378
+    non_finite = sql_project_double_cast(&Text(d"1e9999"))
+    if !scalar_is_null(&non_finite)
+        return 379
+    0
+
+fn assert_query_parse_error(sql: &String, code: Int) -> Int ! alloc
+    match SqlQuery.parse(sql)
+        SqlQueryParseError(_) => 0
+        SqlQueryParsed(_) => code
+
+fn unclosed_group() -> Int ! alloc
+    match SqlQuery.parse(&d"SELECT id FROM sensors WHERE (id IN (1)")
+        SqlQueryParseError(_) => 0
+        SqlQueryParsed(_) => 64

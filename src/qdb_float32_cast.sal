@@ -1,0 +1,44 @@
+import "qdb_types.sal"
+
+struct F32Cast
+
+static F32Cast.from_f64(value: Float) -> Float ! alloc
+    text = value.to_str()
+    bits = str_to_f64_bits(&text)
+    exponent = (bits >> 52) & 2047
+    fraction = bits & 4503599627370495
+    sign = 0
+    if bits < 0
+        sign = 2147483648
+    if exponent == 2047
+        return value
+    if exponent == 0
+        return f32_bits_to_float(sign)
+    binary_exponent = exponent - 1023
+    significand = fraction | 4503599627370496
+    if binary_exponent > 127
+        return f32_bits_to_float(sign | 2139095040)
+    if binary_exponent < -150
+        return f32_bits_to_float(sign)
+    if binary_exponent < -126
+        shift = 0 - binary_exponent - 97
+        mantissa = F32Cast.round_shift(significand, shift)
+        return f32_bits_to_float(sign | mantissa)
+    mantissa = F32Cast.round_shift(significand, 29)
+    if mantissa >= 16777216
+        binary_exponent = binary_exponent + 1
+        mantissa = 8388608
+        if binary_exponent > 127
+            return f32_bits_to_float(sign | 2139095040)
+    fraction32 = mantissa - 8388608
+    exponent32 = binary_exponent + 127
+    f32_bits_to_float(sign | (exponent32 << 23) | fraction32)
+
+static F32Cast.round_shift(value: Int, shift: Int) -> Int
+    truncated = value >> shift
+    remainder = value & ((1 << shift) - 1)
+    halfway = 1 << (shift - 1)
+    if remainder > halfway || (remainder == halfway && (truncated & 1) != 0)
+        truncated + 1
+    else
+        truncated

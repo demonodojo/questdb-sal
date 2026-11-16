@@ -1,0 +1,184 @@
+import "io/fs.sal"
+import "qdb_types.sal"
+import "qdb_storage_io.sal"
+import "qdb_storage_meta.sal"
+import "qdb_storage_txn.sal"
+import "qdb_storage_column.sal"
+
+TABLE_FILE_MAX_BYTES = 67108864
+
+struct Table
+    name: String
+    meta: TableMeta
+    txn: TxnHeader
+    columns: List[List[Scalar]]
+    symbol_maps: List[List[String]]
+    row_count: Int
+
+enum TableResult
+    TableOk(Table)
+    TableError(Error)
+
+enum SymbolMapsResult
+    SymbolMapsOk(List[List[String]])
+    SymbolMapsError(Error)
+
+enum ColumnsResult
+    ColumnsOk(List[List[Scalar]])
+    ColumnsError(Error)
+
+fn table_error(message: String) -> TableResult
+    TableError(error_new(message))
+
+fn file_error(path: &String, code: Int) -> Error ! alloc
+    error_new(path.dup() + d": failed to read file (code " + code.to_str() + d")")
+
+fn table_file_path(table_dir: &String, name: &String, suffix: &String) -> String ! alloc
+    table_dir.dup() + d"/" + name.dup() + d"." + suffix.dup()
+
+fn load_symbol_map(table_dir: &String, column: &ColumnMeta, count: Int) -> SymbolMapResult ! io, alloc
+    chars_path = table_file_path(table_dir, &column.name, &d"c")
+    offsets_path = table_file_path(table_dir, &column.name, &d"o")
+    match read_file_bytes(&chars_path, TABLE_FILE_MAX_BYTES)
+        FileBytesErr(code) => SymbolError(file_error(&chars_path, code))
+        FileBytesOk(chars) =>
+            match read_file_bytes(&offsets_path, TABLE_FILE_MAX_BYTES)
+                FileBytesErr(code) => SymbolError(file_error(&offsets_path, code))
+                FileBytesOk(offsets) => read_symbol_map(&chars, &offsets, count, &column.name)
+
+fn load_symbol_maps(table_dir: &String, meta: &TableMeta, txn: &TxnHeader) -> SymbolMapsResult ! io, alloc
+    maps = List.new[List[String]]()
+    column_index = 0
+    symbol_index = 0
+    while column_index < meta.column_count
+        column = meta.columns.get(column_index)
+        if column.has_symbol_index
+            if symbol_index >= txn.symbol_counts.len()
+                return SymbolMapsError(error_new(d"_txn has fewer symbol counts than _meta symbol columns"))
+            count = *txn.symbol_counts.get(symbol_index)
+            symbol_error = match load_symbol_map(table_dir, column, count)
+                SymbolError(err) => err
+                SymbolValues(values) =>
+                    maps.push(values)
+                    Error(d"", false, 0)
+            if symbol_error.message.len() > 0
+                return SymbolMapsError(symbol_error)
+            symbol_index = symbol_index + 1
+        column_index = column_index + 1
+    if symbol_index != txn.symbol_counts.len()
+        return SymbolMapsError(error_new(d"_txn symbol count does not match _meta"))
+    SymbolMapsOk(maps)
+
+fn append_column(columns: &mut List[List[Scalar]], table_dir: &String, column: &ColumnMeta, rows: Int, symbols: &List[String], has_symbols: Bool) -> Error ! io, alloc
+    data_path = table_file_path(table_dir, &column.name, &d"d")
+    match read_file_bytes(&data_path, TABLE_FILE_MAX_BYTES)
+        FileBytesErr(code) => file_error(&data_path, code)
+        FileBytesOk(data) =>
+            aux = Bytes.new(0)
+            if column.tag == TAG_STRING || column.tag == TAG_VARCHAR
+                aux_path = table_file_path(table_dir, &column.name, &d"i")
+                aux_result = read_file_bytes(&aux_path, TABLE_FILE_MAX_BYTES)
+                aux_error = match aux_result
+                    FileBytesErr(code) => file_error(&aux_path, code)
+                    FileBytesOk(read_aux) =>
+                        aux = read_aux
+                        Error(d"", false, 0)
+                if aux_error.message.len() > 0
+                    return aux_error
+            match read_column(column, rows, &data, &aux, symbols, has_symbols)
+                ColumnError(err) => err
+                ColumnValues(values) =>
+                    columns.push(values)
+                    Error(d"", false, 0)
+
+fn load_columns(table_dir: &String, meta: &TableMeta, rows: Int, symbol_maps: &List[List[String]]) -> ColumnsResult ! io, alloc
+    columns = List.new[List[Scalar]]()
+    empty_symbols = List.new[String]()
+    index = 0
+    symbol_index = 0
+    while index < meta.column_count
+        column = meta.columns.get(index)
+        if column.has_symbol_index
+            if symbol_index >= symbol_maps.len()
+                return ColumnsError(error_new(d"missing symbol map for column"))
+            symbols = symbol_maps.get(symbol_index)
+            err = append_column(&mut columns, table_dir, column, rows, symbols, true)
+            if err.message.len() > 0
+                return ColumnsError(err)
+            symbol_index = symbol_index + 1
+        else
+            err = append_column(&mut columns, table_dir, column, rows, &empty_symbols, false)
+            if err.message.len() > 0
+                return ColumnsError(err)
+        index = index + 1
+    ColumnsOk(columns)
+
+fn assemble_table(table_name: &String, table_dir: &String, meta: TableMeta, txn: TxnHeader) -> TableResult ! io, alloc
+    if meta.partition_by != PARTITION_BY_NONE
+        return table_error(d"this reader currently opens PARTITION BY NONE tables only")
+    if txn.fixed_row_count != 0
+        return table_error(d"PARTITION BY NONE table has fixed rows")
+    rows = txn_row_count(&txn)
+    if rows < 0
+        return table_error(d"_txn row count is invalid")
+    match load_symbol_maps(table_dir, &meta, &txn)
+        SymbolMapsError(err) => TableError(err)
+        SymbolMapsOk(symbol_maps) =>
+            match load_columns(table_dir, &meta, rows, &symbol_maps)
+                ColumnsError(err) => TableError(err)
+                ColumnsOk(columns) => TableOk(Table(table_name.dup(), meta, txn, columns, symbol_maps, rows))
+
+fn build_table(table_name: &String, table_dir: &String, meta_bytes: &Bytes, txn_bytes: &Bytes) -> TableResult ! io, alloc
+    match parse_meta(meta_bytes)
+        MetaErr(err) => TableError(err)
+        MetaOk(meta) =>
+            match parse_txn(txn_bytes)
+                TxnErr(err) => TableError(err)
+                TxnOk(txn) => assemble_table(table_name, table_dir, meta, txn)
+
+fn open_table(data_dir: &String, table_name: &String) -> TableResult ! io, alloc
+    if table_name.len() == 0 || table_name.char(0) == 46 || table_name.contains(d"/") || table_name.contains(d"\\")
+        return table_error(d"invalid table name")
+    table_dir = data_dir.dup() + d"/db/" + table_name.dup()
+    if Path.new(table_dir.dup()).is_dir() == 0
+        return table_error(d"table directory not found")
+    meta_path = table_dir.dup() + d"/_meta"
+    txn_path = table_dir.dup() + d"/_txn"
+    match read_file_bytes(&meta_path, 4096)
+        FileBytesErr(code) => TableError(file_error(&meta_path, code))
+        FileBytesOk(meta_bytes) =>
+            match read_file_bytes(&txn_path, 4096)
+                FileBytesErr(code) => TableError(file_error(&txn_path, code))
+                FileBytesOk(txn_bytes) => build_table(table_name, &table_dir, &meta_bytes, &txn_bytes)
+
+fn table_column_index(table: &Table, name: &String) -> Int
+    index = 0
+    while index < table.meta.column_count
+        column = table.meta.columns.get(index)
+        if column.name.eq(name) != 0
+            return index
+        index = index + 1
+    -1
+
+fn render_table_tsv(table: &Table) -> String ! alloc
+    output = d""
+    column_index = 0
+    while column_index < table.meta.column_count
+        if column_index > 0
+            output = output + d"\t"
+        column = table.meta.columns.get(column_index)
+        output = output + column.name
+        column_index = column_index + 1
+    output = output + d"\n"
+    row = 0
+    while row < table.row_count
+        column_index = 0
+        while column_index < table.meta.column_count
+            if column_index > 0
+                output = output + d"\t"
+            values = table.columns.get(column_index)
+            output = output + scalar_to_string(values.get(row))
+            column_index = column_index + 1
+        output = output + d"\n"
+        row = row + 1
+    output

@@ -91,7 +91,7 @@ Crear la issue es una acción externa: si la tarea en curso no autoriza publicar
 
 ## Buenas prácticas de SAL
 
-El port no es una traducción de Rust: se escribe en SAL idiomático. La autoridad es `../sal/SPEC.md` para la semántica y la sección «Estilo de fuente `.sal`» de `../sal/AGENTS.md` para el estilo; esto resume lo que aplica a este repo.
+El port no es una traducción de Rust: se escribe en SAL idiomático. La autoridad es `../sal/SPEC.md` para la semántica, **`../sal/docs/buenas-practicas.md` para el estilo y el diseño** y la sección «Estilo de fuente `.sal`» de `../sal/AGENTS.md`; esto resume lo que aplica a este repo. La skill `sal-buenas-practicas` recoge la checklist operativa y `standard` automatiza solo una parte, así que el resto se revisa a mano.
 
 **Métodos antes que funciones.** Define `method T.f(...)` cuando hay receptor y `static T.f(...)` cuando no lo hay y `T` es un tipo propio del módulo. Llama `s.len()`, `xs.push(v)`, `List.new[Int]()`, no `str_len(s)`, `list_push(xs, v)` ni `list_new()`. Una función libre solo cuando la operación no pertenece a ningún tipo.
 
@@ -103,7 +103,7 @@ El port no es una traducción de Rust: se escribe en SAL idiomático. La autorid
 
 **Propiedad y efectos.** Modelo de Rust más `@arena`: movimiento por defecto, `&T`/`&mut T` para prestar (con lifetimes y elisión), `x.clone()` explícito para copia profunda y liberación por glue al salir de ámbito. Nada de copias implícitas ni heurísticas de valor «fresco».
 
-**Formato y linter.** Sangría con espacios (un tabulador es `E_PARSE`), comentarios con `#`, y la última expresión del bloque es el valor. Todo `.sal` editado pasa por `standard check` antes de cerrar la unidad; aplica `standard fix` y revisa el diff. `sal fmt` es idempotente pero no aplica las reglas de `standard`. Cita el comando exacto y su resultado en `docs/STATUS.md`; si no se pudo ejecutar, dilo.
+**Formato y linter.** Sangría con espacios (un tabulador es `E_PARSE`), comentarios con `#`, y la última expresión del bloque es el valor. Todo `.sal` editado pasa por `standard check` antes de cerrar la unidad; aplica `standard fix` y revisa el diff. `sal fmt` es idempotente pero no aplica las reglas de `standard`. Un `standard check` limpio no implica conformidad con `buenas-practicas.md`: recorre su §8 a mano. Cita el comando exacto y su resultado en `docs/STATUS.md`; si no se pudo ejecutar, dilo.
 
 **Límites del lenguaje.** No amplíes la superficie de SAL ni inventes códigos `E_*` para que entre el port: lo no soportado se adapta en el diseño o se reporta como incidencia del compilador. Si una práctica se repite y `standard` no la cubre, se propone en el repo de SAL, no se aplica parcheando `../sal`.
 

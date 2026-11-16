@@ -113,10 +113,10 @@ fn parse_meta(bytes: &Bytes) -> MetaResult ! alloc
         return meta_error(d"_meta: file is shorter than the header")
     partition_by = partition_field.value
     if partition_by != PARTITION_BY_NONE && partition_by != PARTITION_BY_DAY
-        return meta_error(d"unsupported partition by " + partition_by.to_str())
+        return meta_error("unsupported partition by " + partition_by.to_str())
     version = version_field.value
     if version != METADATA_VERSION_10_1_0
-        return meta_error(d"unsupported _meta version " + version.to_str())
+        return meta_error("unsupported _meta version " + version.to_str())
     wal_enabled = false
     if bytes.get_u8(META_OFFSET_WAL_ENABLED) != 0
         wal_enabled = true
@@ -134,14 +134,14 @@ fn parse_meta(bytes: &Bytes) -> MetaResult ! alloc
             return meta_error(d"_meta: truncated column record")
         raw_type = raw_field.value
         if raw_type < 0
-            return meta_error(d"unsupported deleted column at index " + index.to_str())
+            return meta_error("unsupported deleted column at index " + index.to_str())
         if replacing_field.value != 0
-            return meta_error(d"unsupported column replacement at index " + index.to_str())
+            return meta_error("unsupported column replacement at index " + index.to_str())
         tag = type_tag(raw_type)
         if tag == TAG_TIMESTAMP && (raw_type & TIMESTAMP_NANO_FLAG) != 0
             return meta_error(d"nanosecond timestamps are not supported by this reader")
         if !supported_column_tag(tag)
-            return meta_error(d"unsupported column type " + type_name(tag) + d" (tag " + tag.to_str() + d") at index " + index.to_str())
+            return meta_error("unsupported column type " + type_name(tag) + " (tag " + tag.to_str() + ") at index " + index.to_str())
         has_symbol = false
         symbol_index = -1
         if tag == TAG_SYMBOL
@@ -161,7 +161,7 @@ fn parse_meta(bytes: &Bytes) -> MetaResult ! alloc
         previous = columns.get(index)
         name = read_utf16(bytes, cursor)
         if name.code == -5
-            return meta_error(d"_meta: NULL column name at " + index.to_str())
+            return meta_error("_meta: NULL column name at " + index.to_str())
         if name.code == -1
             return meta_error(d"_meta: truncated column name")
         if name.code == -2
@@ -171,7 +171,7 @@ fn parse_meta(bytes: &Bytes) -> MetaResult ! alloc
         if name.code == -4
             return meta_error(d"_meta: invalid UTF-16 column name")
         if name.value.len() == 0 || name.value.len() > 255
-            return meta_error(d"_meta: column name length is invalid at " + index.to_str())
+            return meta_error("_meta: column name length is invalid at " + index.to_str())
         columns.set(index, ColumnMeta(name.value, previous.raw_type, previous.tag, previous.symbol_index, previous.has_symbol_index))
         cursor = cursor + name.used
         index = index + 1

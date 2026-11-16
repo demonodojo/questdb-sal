@@ -35,7 +35,7 @@ fn read_file_bytes(path: &String, max_bytes: Int) -> FileBytesResult ! io, alloc
         else
             bytes = Bytes.new(size)
             read_size = read_fill(fd, &mut bytes, 0, size)
-            _closed = Fd.new(fd).close()
+            Fd.new(fd).close()
             if read_size != size
                 FileBytesErr(-3)
             else

@@ -6,6 +6,15 @@ fn assert_timestamp_invalid(text: &String) -> Int ! alloc
         Present(_) => 0
         Missing => 1
 
+fn assert_timestamp_format(value: Int, expected: &String, code: Int) -> Int ! alloc
+    formatted = format_timestamp_micros(value)
+    assert_str_eq(&formatted, expected, code)
+
+fn assert_float_format(bits: Int, expected: &String, code: Int) -> Int ! alloc
+    value = f64_bits_to_float(bits)
+    formatted = format_float(value)
+    assert_str_eq(&formatted, expected, code)
+
 fn main() -> Int ! io, alloc
     deleted = assert_zero(type_tag(-1) + 1, 1)
     if deleted != 0
@@ -63,6 +72,58 @@ fn main() -> Int ! io, alloc
                                                     else
                                                         invalid_fraction = assert_timestamp_invalid(&d"2020-01-02T03:04:05.1234567890Z")
                                                         invalid_day = assert_timestamp_invalid(&d"2020-01-32T03:04:05Z")
-                                                        assert_zero(invalid_fraction + invalid_day, 14)
+                                                        invalid_check = assert_zero(invalid_fraction + invalid_day, 14)
+                                                        if invalid_check != 0
+                                                            invalid_check
+                                                        else
+                                                            clamp_min = assert_timestamp_format(LONG_NULL, &d"-290308-01-01T19:59:05.224192Z", 16)
+                                                            if clamp_min != 0
+                                                                clamp_min
+                                                            else
+                                                                clamp_day = assert_timestamp_format(LONG_NULL + 86400000000, &d"-290308-01-02T19:59:05.224192Z", 17)
+                                                                if clamp_day != 0
+                                                                    clamp_day
+                                                                else
+                                                                    clamp_end = assert_timestamp_format(LONG_NULL + 9 * 86400000000, &d"-290308-01-10T19:59:05.224192Z", 18)
+                                                                    if clamp_end != 0
+                                                                        clamp_end
+                                                                    else
+                                                                        unclamped = assert_timestamp_format(LONG_NULL + 10 * 86400000000, &d"-290307-01-01T19:59:05.224192Z", 19)
+                                                                        if unclamped != 0
+                                                                            unclamped
+                                                                        else
+                                                                            check_float_format()
                                                 Missing => 14
                                     Missing => 15
+
+fn check_float_format() -> Int ! alloc
+    inexact_tenth = assert_float_format(4591870180066957722, &d"0.1", 20)
+    if inexact_tenth != 0
+        inexact_tenth
+    else
+        small_exponent = assert_float_format(4532020583610935537, &d"1e-5", 21)
+        if small_exponent != 0
+            small_exponent
+        else
+            threshold = assert_float_format(4547007122018943789, &d"0.0001", 22)
+            if threshold != 0
+                threshold
+            else
+                wide_integer = assert_float_format(4846369599423283200, &d"1e+16", 23)
+                if wide_integer != 0
+                    wide_integer
+                else
+                    shortest_rounding = assert_float_format(4608238818662570491, &d"1.2345678901234567", 24)
+                    if shortest_rounding != 0
+                        shortest_rounding
+                    else
+                        smallest_subnormal = assert_float_format(1, &d"5e-324", 25)
+                        if smallest_subnormal != 0
+                            smallest_subnormal
+                        else
+                            negative_zero = assert_float_format(LONG_NULL, &d"-0.0", 26)
+                            if negative_zero != 0
+                                negative_zero
+                            else
+                                negative_infinity = assert_float_format(-4503599627370496, &d"NULL", 27)
+                                negative_infinity
