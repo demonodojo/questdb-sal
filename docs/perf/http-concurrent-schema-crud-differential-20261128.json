@@ -1,0 +1,42 @@
+{
+  "questdb_rust_commit": "9a1abc098f416836f6b7f6cba3a3595a53376729",
+  "sal_commit": "worktree",
+  "comparison": "same SQL statements against independent temporary databases; compare HTTP status and ordered SELECT values (id,note); Rust shim exposes no column metadata",
+  "statements": [
+    "CREATE TABLE items (id BIGINT, note TEXT, score INT)"
+  ],
+  "trace": [
+    {
+      "sql": "CREATE TABLE items (id BIGINT, note TEXT, score INT)",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "CREATE TABLE items (id BIGINT, note TEXT, score INT)",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 400,
+          "response": {
+            "query": "CREATE TABLE items (id BIGINT, note TEXT, score INT)",
+            "error": "unsupported: expected select, found `CREATE TABLE items (id BIGINT, note TEXT, score INT)`",
+            "position": null
+          }
+        }
+      },
+      "rows": {
+        "sal": [],
+        "rust": {
+          "status": 400
+        }
+      }
+    }
+  ],
+  "concurrent_schema_creates": {},
+  "result": "mismatch",
+  "mismatch": "row values differ after CREATE TABLE items (id BIGINT, note TEXT, score INT)"
+}

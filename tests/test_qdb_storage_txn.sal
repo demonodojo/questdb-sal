@@ -20,7 +20,15 @@ fn main() -> Int ! io, alloc
                         6
                     elsif txn.symbol_counts.len() != 1
                         7
-                    elsif txn.partitions.len() != 0
+                    elsif txn.partitions.len() != 1
                         8
                     else
-                        assert_zero(txn.max_timestamp - 1577934248000000, 9)
+                        partition = txn.partitions.get(0)
+                        if partition.timestamp != 0
+                            9
+                        elsif partition.stored_row_count != 0
+                            10
+                        elsif partition.name_txn != -1
+                            11
+                        else
+                            assert_zero(txn.max_timestamp - 1577934248000000, 12)

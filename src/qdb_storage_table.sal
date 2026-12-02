@@ -4,6 +4,9 @@ import "qdb_storage_io.sal"
 import "qdb_storage_meta.sal"
 import "qdb_storage_txn.sal"
 import "qdb_storage_column.sal"
+import "io/abi.sal"
+import "io/io.sal"
+import "io/process.sal"
 
 TABLE_FILE_MAX_BYTES = 67108864
 
@@ -31,10 +34,10 @@ fn table_error(message: String) -> TableResult
     TableError(error_new(message))
 
 fn file_error(path: &String, code: Int) -> Error ! alloc
-    error_new(path.dup() + d": failed to read file (code " + code.to_str() + d")")
+    error_new(path.dup() + ": failed to read file (code " + code.to_str() + ")")
 
 fn table_file_path(table_dir: &String, name: &String, suffix: &String) -> String ! alloc
-    table_dir.dup() + d"/" + name.dup() + d"." + suffix.dup()
+    table_dir.dup() + "/" + name.dup() + "." + suffix.dup()
 
 fn load_symbol_map(table_dir: &String, column: &ColumnMeta, count: Int) -> SymbolMapResult ! io, alloc
     chars_path = table_file_path(table_dir, &column.name, &d"c")
@@ -113,20 +116,90 @@ fn load_columns(table_dir: &String, meta: &TableMeta, rows: Int, symbol_maps: &L
         index = index + 1
     ColumnsOk(columns)
 
+fn empty_table_columns(meta: &TableMeta) -> List[List[Scalar]] ! alloc
+    columns = List.new[List[Scalar]]()
+    index = 0
+    while index < meta.column_count
+        columns.push(List.new[Scalar]())
+        index = index + 1
+    columns
+
+fn append_partition_columns(columns: &mut List[List[Scalar]], partition_columns: &List[List[Scalar]]) -> Unit ! alloc
+    column_index = 0
+    while column_index < columns.len()
+        destination = columns.get(column_index)
+        source = partition_columns.get(column_index)
+        row = 0
+        while row < source.len()
+            destination.push(source.get(row).clone())
+            row = row + 1
+        column_index = column_index + 1
+
+fn partition_dir_name(partition: &PartitionRecord) -> String ! alloc
+    date_text = format_date_millis(floor_div(partition.timestamp, 1000))
+    name = date_text.slice(0, 10)
+    if partition.name_txn > -1
+        name = name + "." + partition.name_txn.to_str()
+    name
+
+fn load_one_partition(table_dir: &String, partition_name: &String, meta: &TableMeta, symbol_maps: &List[List[String]], rows: Int, columns: &mut List[List[Scalar]]) -> Error ! io, alloc
+    partition_dir = table_dir.dup() + "/" + partition_name.dup()
+    if Path.new(partition_dir.dup()).is_dir() == 0
+        return error_new("missing partition " + partition_dir)
+    if rows == 0
+        return error_new(d"")
+    match load_columns(&partition_dir, meta, rows, symbol_maps)
+        ColumnsError(err) => err
+        ColumnsOk(partition_columns) =>
+            append_partition_columns(columns, &partition_columns)
+            error_new(d"")
+
+fn load_table_partitions(table_dir: &String, meta: &TableMeta, txn: &TxnHeader, symbol_maps: &List[List[String]]) -> ColumnsResult ! io, alloc
+    columns = empty_table_columns(meta)
+    if meta.partition_by == PARTITION_BY_NONE
+        if txn.fixed_row_count != 0
+            return ColumnsError(error_new(d"PARTITION BY NONE table has fixed rows"))
+        err = load_one_partition(table_dir, &d"default", meta, symbol_maps, txn.transient_row_count, &mut columns)
+        if err.message.len() > 0
+            return ColumnsError(err)
+        return ColumnsOk(columns)
+    if meta.partition_by != PARTITION_BY_DAY
+        return ColumnsError(error_new("unsupported partition by " + meta.partition_by.to_str()))
+    if txn.partitions.len() == 0
+        if txn.fixed_row_count != 0 || txn.transient_row_count != 0
+            return ColumnsError(error_new(d"_txn: DAY table has rows but no partition records"))
+        return ColumnsOk(columns)
+    last_partition = txn.partitions.len() - 1
+    fixed_rows = 0
+    partition_index = 0
+    while partition_index < txn.partitions.len()
+        partition = txn.partitions.get(partition_index)
+        rows = txn.transient_row_count
+        if partition_index != last_partition
+            rows = partition.stored_row_count
+            if fixed_rows > 9223372036854775807 - rows
+                return ColumnsError(error_new(d"_txn: fixed row count overflow"))
+            fixed_rows = fixed_rows + rows
+        if rows < 0
+            return ColumnsError(error_new(d"_txn: negative partition row count"))
+        partition_name = partition_dir_name(&partition)
+        err = load_one_partition(table_dir, &partition_name, meta, symbol_maps, rows, &mut columns)
+        if err.message.len() > 0
+            return ColumnsError(err)
+        partition_index = partition_index + 1
+    if fixed_rows != txn.fixed_row_count
+        return ColumnsError(error_new(d"_txn: non-last partitions do not sum to fixed_row_count"))
+    ColumnsOk(columns)
+
 fn assemble_table(table_name: &String, table_dir: &String, meta: TableMeta, txn: TxnHeader) -> TableResult ! io, alloc
-    if meta.partition_by != PARTITION_BY_NONE
-        return table_error(d"this reader currently opens PARTITION BY NONE tables only")
-    if txn.fixed_row_count != 0
-        return table_error(d"PARTITION BY NONE table has fixed rows")
-    rows = txn_row_count(&txn)
-    if rows < 0
+    if txn_row_count(&txn) < 0
         return table_error(d"_txn row count is invalid")
     match load_symbol_maps(table_dir, &meta, &txn)
         SymbolMapsError(err) => TableError(err)
         SymbolMapsOk(symbol_maps) =>
-            match load_columns(table_dir, &meta, rows, &symbol_maps)
+            match load_table_partitions(table_dir, &meta, &txn, &symbol_maps)
                 ColumnsError(err) => TableError(err)
-                ColumnsOk(columns) => TableOk(Table(table_name.dup(), meta, txn, columns, symbol_maps, rows))
+                ColumnsOk(columns) => TableOk(Table(table_name.dup(), meta, txn, columns, symbol_maps, txn_row_count(&txn)))
 
 fn build_table(table_name: &String, table_dir: &String, meta_bytes: &Bytes, txn_bytes: &Bytes) -> TableResult ! io, alloc
     match parse_meta(meta_bytes)
@@ -139,17 +212,73 @@ fn build_table(table_name: &String, table_dir: &String, meta_bytes: &Bytes, txn_
 fn open_table(data_dir: &String, table_name: &String) -> TableResult ! io, alloc
     if table_name.len() == 0 || table_name.char(0) == 46 || table_name.contains(d"/") || table_name.contains(d"\\")
         return table_error(d"invalid table name")
-    table_dir = data_dir.dup() + d"/db/" + table_name.dup()
+    recovery_error = recover_rewrite(data_dir, table_name)
+    if recovery_error.message.len() > 0
+        return TableError(recovery_error)
+    table_dir = data_dir.dup() + "/db/" + table_name.dup()
     if Path.new(table_dir.dup()).is_dir() == 0
         return table_error(d"table directory not found")
-    meta_path = table_dir.dup() + d"/_meta"
-    txn_path = table_dir.dup() + d"/_txn"
+    meta_path = table_dir.dup() + "/_meta"
+    txn_path = table_dir.dup() + "/_txn"
     match read_file_bytes(&meta_path, 4096)
         FileBytesErr(code) => TableError(file_error(&meta_path, code))
         FileBytesOk(meta_bytes) =>
             match read_file_bytes(&txn_path, 4096)
                 FileBytesErr(code) => TableError(file_error(&txn_path, code))
                 FileBytesOk(txn_bytes) => build_table(table_name, &table_dir, &meta_bytes, &txn_bytes)
+
+fn recover_rewrite(data_dir: &String, table_name: &String) -> Error ! io, alloc
+    db_dir = data_dir + "/db"
+    lock_path = db_dir + "/.qdb-sal-writer-" + table_name + ".lock"
+    if Path.new(lock_path).is_dir() != 0
+        return error_new(d"")
+    target = db_dir + "/" + table_name
+    old = db_dir + "/." + table_name + ".qdb-sal-old"
+    new = db_dir + "/." + table_name + ".qdb-sal-new"
+    target_exists = Path.new(target).is_dir() != 0
+    old_exists = Path.new(old).is_dir() != 0
+    new_exists = Path.new(new).is_dir() != 0
+    if old_exists && !target_exists
+        if Table.rename_path(&old, &target) < 0
+            return error_new(d"cannot recover previous table after interrupted row replacement")
+        if new_exists && Table.remove_tree(&new) < 0
+            return error_new(d"cannot remove staged table after replacement recovery")
+        if Table.sync_path(&db_dir) < 0
+            return error_new(d"cannot sync database directory after replacement recovery")
+    elsif target_exists && old_exists
+        if Table.remove_tree(&old) < 0
+            return error_new(d"cannot clean previous table after completed row replacement")
+        if new_exists && Table.remove_tree(&new) < 0
+            return error_new(d"cannot clean staged table after completed row replacement")
+        if Table.sync_path(&db_dir) < 0
+            return error_new(d"cannot sync database directory after replacement cleanup")
+    elsif target_exists && new_exists
+        if Table.remove_tree(&new) < 0
+            return error_new(d"cannot discard unpublished replacement table")
+        if Table.sync_path(&db_dir) < 0
+            return error_new(d"cannot sync database directory after discarding replacement")
+    error_new(d"")
+
+static Table.rename_path(old_path: &String, new_path: &String) -> Int ! io, alloc
+    old_bytes = Bytes.new(old_path.len() + 1)
+    old_bytes.write_str(0, old_path)
+    new_bytes = Bytes.new(new_path.len() + 1)
+    new_bytes.write_str(0, new_path)
+    rename_path_ptr(old_bytes.ptr(), old_path.len(), new_bytes.ptr(), new_path.len())
+
+static Table.remove_tree(path: &String) -> Int ! io, alloc
+    pid = spawn_io_5(&d"/bin/sh", &d"-c", &d"rm -rf -- \"$1\"", &d"qdb-sal-rm", path, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+    if pid < 0
+        -1
+    else
+        Wait.from_raw(wait_pid(pid)).exit_code()
+
+static Table.sync_path(path: &String) -> Int ! io, alloc
+    pid = spawn_io_5(&d"/bin/sh", &d"-c", &d"sync -f -- \"$1\"", &d"qdb-sal-sync", path, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+    if pid < 0
+        -1
+    else
+        Wait.from_raw(wait_pid(pid)).exit_code()
 
 fn table_column_index(table: &Table, name: &String) -> Int
     index = 0
@@ -165,20 +294,20 @@ fn render_table_tsv(table: &Table) -> String ! alloc
     column_index = 0
     while column_index < table.meta.column_count
         if column_index > 0
-            output = output + d"\t"
+            output = output + "\t"
         column = table.meta.columns.get(column_index)
         output = output + column.name
         column_index = column_index + 1
-    output = output + d"\n"
+    output = output + "\n"
     row = 0
     while row < table.row_count
         column_index = 0
         while column_index < table.meta.column_count
             if column_index > 0
-                output = output + d"\t"
+                output = output + "\t"
             values = table.columns.get(column_index)
             output = output + scalar_to_string(values.get(row))
             column_index = column_index + 1
-        output = output + d"\n"
+        output = output + "\n"
         row = row + 1
     output

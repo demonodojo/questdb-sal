@@ -1,0 +1,2479 @@
+import "io/io.sal"
+import "io/net.sal"
+import "io/fs.sal"
+import "io/process.sal"
+import "qdb_server_option.sal"
+import "qdb_sql_query.sal"
+import "qdb_like_pattern.sal"
+import "qdb_sql_create.sal"
+import "qdb_sql_insert.sal"
+import "qdb_sql_mutation.sal"
+import "qdb_sql_drop.sal"
+import "qdb_sql_alter.sal"
+import "qdb_storage_create.sal"
+import "qdb_storage_writer.sal"
+import "qdb_database_publish.sal"
+import "qdb_storage_table.sal"
+import "qdb_schema_catalog.sal"
+import "qdb_schema_option.sal"
+import "qdb_types.sal"
+import "io/abi.sal"
+import "io/time.sal"
+import "qdb_column_definition.sal"
+import "qdb_cascade_change.sal"
+import "qdb_cascade_batch.sal"
+import "qdb_cascade_working_table.sal"
+import "qdb_cascade_transition.sal"
+
+struct QdbServer
+    data_dir: String
+    port: Int
+
+enum InsertCoerceResult
+    InsertCoerceValue(Scalar)
+    InsertCoerceError(Error)
+
+init QdbServer(data_dir: String, port: Int)
+    QdbServer(data_dir, port)
+
+static QdbServer.parse_port(text: &String) -> Int
+    if text.len() == 0
+        return 0
+    value = 0
+    index = 0
+    while index < text.len()
+        digit = text.char(index) - 48
+        if digit < 0 || digit > 9 || value > 6553 || (value == 6553 && digit > 5)
+            return 0
+        value = value * 10 + digit
+        index = index + 1
+    if value == 0
+        0
+    else
+        value
+
+method QdbServer.run(&self) -> Int ! io, alloc
+    if QdbDatabasePublish.recover(&self.data_dir) < 0
+        Fd.new(2).write_str(&("could not recover interrupted database publication in " + self.data_dir + "\n"))
+        return 1
+    listener = tcp_listen(self.port)
+    if listener < 0
+        Fd.new(2).write_str(&("could not bind HTTP listener at 127.0.0.1:" + self.port.to_str() + "\n"))
+        return 1
+    Fd.new(1).write_str(&("qdb-sal listening at http://127.0.0.1:" + self.port.to_str() + "\n"))
+    clients = Channel.new[Int]()
+    database_gate = Mutex.new(false)
+    worker0 = Thread.spawn(qdb_server_worker, &self.data_dir, &clients, &database_gate)
+    worker1 = Thread.spawn(qdb_server_worker, &self.data_dir, &clients, &database_gate)
+    worker2 = Thread.spawn(qdb_server_worker, &self.data_dir, &clients, &database_gate)
+    worker3 = Thread.spawn(qdb_server_worker, &self.data_dir, &clients, &database_gate)
+    serving = true
+    exit_code = 0
+    while serving
+        client = tcp_accept(listener, 1000)
+        if client < 0
+            serving = false
+            exit_code = 1
+        elsif client != listener
+            clients.send(client)
+    Fd.new(listener).close()
+    clients.close()
+    worker0.join()
+    worker1.join()
+    worker2.join()
+    worker3.join()
+    exit_code
+
+method QdbServer.handle_request(&self, fd: Int, request: &String) -> Unit ! io, alloc
+    header_end = request.index_of(d"\r\n\r\n")
+    if header_end < 0
+        QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &d"{\"error\":\"incomplete HTTP request\"}")
+    else
+        line_end = request.index_of(d"\r\n")
+        if line_end < 0 || line_end > header_end
+            QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &d"{\"error\":\"invalid HTTP request line\"}")
+        else
+            request_line = request.slice(0, line_end)
+            first_space = request_line.index_of(d" ")
+            second_space = if first_space < 0
+                -1
+            else
+                request_line.index_from(d" ", first_space + 1)
+            if first_space < 0 || second_space < 0
+                QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &d"{\"error\":\"invalid HTTP request line\"}")
+            else
+                method = request_line.slice(0, first_space)
+                path = request_line.slice(first_space + 1, second_space)
+                body_start = header_end + 4
+                content_length = QdbServer.content_length(&request.slice(0, header_end))
+                if content_length < 0 || body_start + content_length > request.len()
+                    QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &d"{\"error\":\"invalid or incomplete Content-Length\"}")
+                elsif method.eq(&d"GET") != 0 && (path.eq(&d"/") != 0 || path.eq(&d"/health") != 0)
+                    QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &d"{\"status\":\"ok\"}")
+                elsif method.eq(&d"POST") != 0 && path.eq(&d"/query") != 0
+                    sql = request.slice(body_start, body_start + content_length)
+                    self.execute_sql(fd, &sql, false)
+                elsif method.eq(&d"GET") == 0
+                    QdbServer.respond(fd, &d"405 Method Not Allowed", &d"text/plain; charset=utf-8", &d"Method POST not supported\r\n")
+                elsif method.eq(&d"GET") != 0 && path.eq(&d"/exec") != 0
+                    QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &d"{\"error\":\"missing or invalid query parameter\"}")
+                elsif method.eq(&d"GET") != 0 && (path.index_of(d"/exec?") == 0 || path.index_of(d"/execute?") == 0 || path.index_of(d"/api/v1/sql/execute?") == 0)
+                    decoded = QdbServer.query_parameter(&path)
+                    if decoded.len() == 0
+                        QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &d"{\"error\":\"missing or invalid query parameter\"}")
+                    else
+                        self.execute_sql(fd, &decoded, true)
+                else
+                    QdbServer.respond(fd, &d"404 Not Found", &d"application/json; charset=utf-8", &d"{\"error\":\"not found\"}")
+
+method QdbServer.execute_sql(&self, fd: Int, sql: &String, json_response: Bool) -> Unit ! io, alloc
+    match QdbSqlInsert.parse(sql)
+        SqlInsertParsed(table_name, columns, values, has_columns) =>
+            self.execute_insert(fd, sql, &table_name, &columns, &values, has_columns, json_response)
+        SqlInsertParsedMany(table_name, columns, rows, has_columns) =>
+            self.execute_insert_many(fd, sql, &table_name, &columns, &rows, has_columns, json_response)
+        SqlInsertError(err) =>
+            if json_response
+                body = QdbServer.query_error_json(sql, &err.message, err.position, err.has_position)
+                QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+            else
+                QdbServer.respond_plain_error(fd, &err.message)
+        SqlInsertNotInsert => self.execute_mutation_or_query(fd, sql, json_response)
+
+method QdbServer.execute_mutation_or_query(&self, fd: Int, sql: &String, json_response: Bool) -> Unit ! io, alloc
+    match QdbSqlMutation.parse(sql)
+        SqlMutationParsed(table_name, delete, names, values, predicates, returning) =>
+            if returning.len() > 0
+                if json_response
+                    body = QdbServer.query_error_json(sql, &d"mutation RETURNING is only supported over PGWire", -1, false)
+                    QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                else
+                    QdbServer.respond_plain_error(fd, &d"mutation RETURNING is only supported over PGWire")
+            else
+                self.execute_mutation(fd, sql, &table_name, delete, &names, &values, &predicates, json_response)
+        SqlMutationError(err) =>
+            if json_response
+                body = QdbServer.query_error_json(sql, &err.message, err.position, err.has_position)
+                QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+            else
+                QdbServer.respond_plain_error(fd, &err.message)
+        SqlMutationNotMutation => self.execute_create_or_select(fd, sql, json_response)
+
+method QdbServer.execute_drop(&self, fd: Int, sql: &String, table_name: &String, if_exists: Bool, json_response: Bool) -> Unit ! io, alloc
+    err = QdbServer.ensure_table_not_referenced(&self.data_dir, table_name)
+    if err.message.len() == 0
+        err = QdbStorageWriter.drop_table(&self.data_dir, table_name, if_exists)
+    if err.message.len() == 0
+        err = QdbSchemaCatalog.remove_table(&self.data_dir, table_name)
+    if err.message.len() > 0
+        if json_response
+            body = QdbServer.query_error_json(sql, &err.message, 0, false)
+            QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+        else
+            plain_error = err.message + "\n"
+            QdbServer.respond(fd, &d"400 Bad Request", &d"text/plain; charset=utf-8", &plain_error)
+    elsif json_response
+        quoted = SqlQuery.json_quote(sql)
+        body = "{\"query\":" + quoted + ",\"columns\":[],\"timestamp\":-1,\"dataset\":[],\"count\":0}"
+        QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &body)
+    else
+        QdbServer.respond(fd, &d"200 OK", &d"text/tab-separated-values; charset=utf-8", &d"")
+
+method QdbServer.execute_mutation(&self, fd: Int, sql: &String, table_name: &String, delete: Bool, names: &List[String], values: &List[Scalar], predicates: &List[SqlMutationPredicate], json_response: Bool) -> Unit ! io, alloc
+    error = QdbServer.mutate_rows(&self.data_dir, table_name, delete, names, values, predicates)
+    if error.message.len() > 0
+        if json_response
+            body = QdbServer.query_error_json(sql, &error.message, 0, false)
+            QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+        else
+            QdbServer.respond_plain_error(fd, &error.message)
+    elsif json_response
+        quoted = SqlQuery.json_quote(sql)
+        body = "{\"query\":" + quoted + ",\"columns\":[],\"timestamp\":-1,\"dataset\":[],\"count\":0}"
+        QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &body)
+    else
+        QdbServer.respond(fd, &d"200 OK", &d"text/tab-separated-values; charset=utf-8", &d"")
+
+static QdbServer.mutate_rows(data_dir: &String, table_name: &String, delete: Bool, names: &List[String], values: &List[Scalar], predicates: &List[SqlMutationPredicate]) -> Error ! io, alloc
+    opened_table = open_table(data_dir, table_name)
+    match opened_table
+        TableError(err) => err
+        TableOk(table) =>
+            schema_load = QdbSchemaCatalog.load(data_dir, table_name, &table)
+            schema_snapshot = schema_load.clone()
+            schema_error = match schema_snapshot
+                SchemaCatalogError(err) => err
+                SchemaCatalogOk(_) => error_new(d"")
+            if schema_error.message.len() > 0
+                return schema_error
+            schema_options = match schema_load
+                SchemaCatalogError(_) => List.new[QdbSchemaOption]()
+                SchemaCatalogOk(options) => options
+            if !delete && names.len() != values.len()
+                return error_new(d"UPDATE assignment count mismatch")
+            predicate_indexes = List.new[Int]()
+            predicate_operators = List.new[Int]()
+            predicate_values = List.new[List[Scalar]]()
+            predicate_patterns = List.new[QdbLikePattern]()
+            predicate_index = 0
+            while predicate_index < predicates.len()
+                predicate = predicates.get(predicate_index)
+                match predicate
+                    SqlMutationPredicate(predicate_name, predicate_operator, values_to_convert) =>
+                        column_index = sql_column_index(&table, &predicate_name)
+                        if column_index < 0
+                            return error_new("column `" + predicate_name + "` does not exist")
+                        predicate_column = table.meta.columns.get(column_index)
+                        predicate_numeric = predicate_column.tag == TAG_SHORT || predicate_column.tag == TAG_INT || predicate_column.tag == TAG_LONG || predicate_column.tag == TAG_DATE || predicate_column.tag == TAG_TIMESTAMP || predicate_column.tag == TAG_FLOAT || predicate_column.tag == TAG_DOUBLE
+                        if predicate_operator > 1 && predicate_operator < 6 && !predicate_numeric
+                            return error_new(d"range predicates require a numeric or temporal column")
+                        if (predicate_operator == 10 || predicate_operator == 11) && predicate_column.tag != TAG_STRING
+                            return error_new(d"LIKE and ILIKE predicates require a STRING column")
+                        converted_values = List.new[Scalar]()
+                        pattern = QdbLikePattern.empty()
+                        value_index = 0
+                        while value_index < values_to_convert.len()
+                            predicate_value = values_to_convert.get(value_index).clone()
+                            if predicate_operator == 10 || predicate_operator == 11
+                                match predicate_value
+                                    Null =>
+                                        converted_values.push(Null)
+                                    Text(pattern_text) =>
+                                        insensitive = false
+                                        if predicate_operator == 11
+                                            insensitive = true
+                                        compiled = QdbLikePattern.compile(&pattern_text, insensitive)
+                                        match compiled
+                                            QdbLikeCompileError(err) =>
+                                                return err
+                                            QdbLikeCompiled(value) =>
+                                                pattern = value
+                                                converted_values.push(Text(pattern_text.clone()))
+                                    _ =>
+                                        return error_new(d"LIKE pattern must be text")
+                            else
+                                converted_predicate = QdbServer.coerce_insert_value(&predicate_value, predicate_column.tag, &predicate_column.name)
+                                match converted_predicate
+                                    InsertCoerceError(err) =>
+                                        return err
+                                    InsertCoerceValue(expected) =>
+                                        converted_values.push(expected)
+                            value_index = value_index + 1
+                        predicate_indexes.push(column_index)
+                        predicate_operators.push(predicate_operator)
+                        predicate_values.push(converted_values)
+                        predicate_patterns.push(pattern)
+                predicate_index = predicate_index + 1
+            matches = List.new[Bool]()
+            affected = 0
+            row_index = 0
+            while row_index < table.row_count
+                matched = true
+                condition_index = 0
+                while condition_index < predicate_indexes.len() && matched
+                    column_index = *predicate_indexes.get(condition_index)
+                    actual = table.columns.get(column_index).get(row_index)
+                    expected_values = predicate_values.get(condition_index)
+                    operator = *predicate_operators.get(condition_index)
+                    if operator == 8 || operator == 9
+                        is_not_in = if operator == 9
+                            true
+                        else
+                            false
+                        matched = QdbServer.scalar_in_matches(&actual, &expected_values, is_not_in)
+                    elsif operator == 10 || operator == 11
+                        expected = expected_values.get(0)
+                        if scalar_is_null(&actual) || scalar_is_null(&expected)
+                            matched = false
+                        else
+                            match actual
+                                Text(actual_text) =>
+                                    pattern = predicate_patterns.get(condition_index)
+                                    match pattern.matches(&actual_text)
+                                        QdbLikeMatched(value) =>
+                                            matched = value
+                                        QdbLikeMatchError(err) =>
+                                            return err
+                                _ =>
+                                    matched = false
+                    else
+                        expected = if expected_values.len() == 0
+                            Null
+                        else
+                            expected_values.get(0).clone()
+                        matched = QdbServer.scalar_matches(&actual, &expected, operator)
+                    condition_index = condition_index + 1
+                matches.push(matched)
+                if matched
+                    affected = affected + 1
+                row_index = row_index + 1
+            if affected == 0
+                return error_new(d"")
+            assignment_indexes = List.new[Int]()
+            assignment_values = List.new[Scalar]()
+            assignment_index = 0
+            while assignment_index < names.len()
+                name = names.get(assignment_index)
+                column_index = sql_column_index(&table, &name)
+                if column_index < 0
+                    return error_new("column `" + name + "` does not exist")
+                prior = 0
+                duplicate = false
+                while prior < assignment_indexes.len()
+                    if *assignment_indexes.get(prior) == column_index
+                        duplicate = true
+                    prior = prior + 1
+                if duplicate
+                    return error_new("duplicate UPDATE assignment column `" + name + "`")
+                column = table.meta.columns.get(column_index)
+                value = values.get(assignment_index)
+                converted = QdbServer.coerce_insert_value(&value, column.tag, &column.name)
+                conversion_error = error_new(d"")
+                converted_value = Null
+                match converted
+                    InsertCoerceError(err) =>
+                        conversion_error = err
+                    InsertCoerceValue(converted_scalar) =>
+                        converted_value = converted_scalar
+                if conversion_error.message.len() > 0
+                    return conversion_error
+                assignment_indexes.push(column_index)
+                assignment_values.push(converted_value)
+                assignment_index = assignment_index + 1
+            rewritten_rows = List.new[List[Scalar]]()
+            cascade_changes = List.new[QdbCascadeChange]()
+            row_index = 0
+            while row_index < table.row_count
+                matched = *matches.get(row_index)
+                original_row = QdbServer.row_at(&table, row_index)
+                if !delete || !matched
+                    rewritten = List.new[Scalar]()
+                    column_index = 0
+                    while column_index < table.meta.columns.len()
+                        source_column = table.columns.get(column_index)
+                        value = source_column.get(row_index).clone()
+                        if matched && !delete
+                            change_index = 0
+                            while change_index < assignment_indexes.len()
+                                if *assignment_indexes.get(change_index) == column_index
+                                    value = assignment_values.get(change_index).clone()
+                                change_index = change_index + 1
+                        rewritten.push(value)
+                        column_index = column_index + 1
+                    if matched
+                        cascade_changes.push(QdbCascadeChange(original_row, rewritten.clone(), false))
+                    rewritten_rows.push(rewritten)
+                elsif matched
+                    cascade_changes.push(QdbCascadeChange(original_row, List.new[Scalar](), true))
+                row_index = row_index + 1
+            constraint_error = QdbSchemaCatalog.validate(table_name, &table, &schema_options, &rewritten_rows)
+            if constraint_error.message.len() > 0
+                constraint_error
+            elsif QdbServer.has_incoming_cascade(data_dir, table_name)
+                QdbServer.cascade_mutation(data_dir, table_name, &table, &rewritten_rows, &cascade_changes)
+            else
+                foreign_key_error = QdbServer.validate_foreign_key_rows(data_dir, table_name, &table, &schema_options, &rewritten_rows)
+                if foreign_key_error.message.len() > 0
+                    foreign_key_error
+                else
+                    references_error = QdbServer.validate_no_referenced_rows(data_dir, table_name, &table, &rewritten_rows)
+                    if references_error.message.len() > 0
+                        references_error
+                    else
+                        match QdbStorageWriter.replace_rows(data_dir, table_name, &rewritten_rows)
+                            WriterError(err) => err
+                            WriterOk(_) => error_new(d"")
+
+static QdbServer.scalar_matches(left: &Scalar, right: &Scalar, operator: Int) -> Bool ! alloc
+    if operator == 6
+        scalar_is_null(left)
+    elsif operator == 7
+        !scalar_is_null(left)
+    elsif scalar_is_null(left) || scalar_is_null(right)
+        false
+    elsif operator < 2
+        left_text = scalar_to_string(left)
+        right_text = scalar_to_string(right)
+        equality = if left_text.eq(&right_text) != 0
+            true
+        else
+            false
+        if operator == 0
+            equality
+        else
+            !equality
+    else
+        match left
+            Short(a) =>
+                match right
+                    Short(b) => QdbServer.compare_i64(a, b, operator)
+                    _ => false
+            IntValue(a) =>
+                match right
+                    IntValue(b) => QdbServer.compare_i64(a, b, operator)
+                    _ => false
+            Long(a) =>
+                match right
+                    Long(b) => QdbServer.compare_i64(a, b, operator)
+                    _ => false
+            Date(a) =>
+                match right
+                    Date(b) => QdbServer.compare_i64(a, b, operator)
+                    _ => false
+            Timestamp(a) =>
+                match right
+                    Timestamp(b) => QdbServer.compare_i64(a, b, operator)
+                    _ => false
+            Float32(a) =>
+                match right
+                    Float32(b) => QdbServer.compare_float(a, b, operator)
+                    _ => false
+            Double(a) =>
+                match right
+                    Double(b) => QdbServer.compare_float(a, b, operator)
+                    _ => false
+            _ => false
+
+static QdbServer.scalar_in_matches(actual: &Scalar, values: &List[Scalar], negated: Bool) -> Bool ! alloc
+    found = false
+    index = 0
+    if scalar_is_null(actual)
+        while index < values.len()
+            expected = values.get(index)
+            if scalar_is_null(&expected)
+                found = true
+            index = index + 1
+    else
+        while index < values.len()
+            expected = values.get(index)
+            if !scalar_is_null(&expected) && QdbServer.scalar_matches(actual, &expected, 0)
+                found = true
+            index = index + 1
+    if negated
+        !found
+    else
+        found
+
+static QdbServer.row_at(table: &Table, row_index: Int) -> List[Scalar] ! alloc
+    row = List.new[Scalar]()
+    column_index = 0
+    while column_index < table.columns.len()
+        row.push(table.columns.get(column_index).get(row_index).clone())
+        column_index = column_index + 1
+    row
+
+static QdbServer.has_incoming_cascade(data_dir: &String, table_name: &String) -> Bool ! io, alloc
+    catalog_path = data_dir + "/db/" + SCHEMA_CATALOG_TABLE
+    if Path.new(catalog_path).is_dir() == 0
+        return false
+    match open_table(data_dir, &SCHEMA_CATALOG_TABLE)
+        TableError(_) => false
+        TableOk(catalog) =>
+            table_index = QdbSchemaCatalog.column_index(&catalog, &d"table_name")
+            column_index = QdbSchemaCatalog.column_index(&catalog, &d"column_name")
+            reference_index = QdbSchemaCatalog.column_index(&catalog, &d"reference")
+            if table_index < 0 || column_index < 0 || reference_index < 0
+                return false
+            target_prefix = table_name + "."
+            row_index = 0
+            found = false
+            while row_index < catalog.row_count && !found
+                reference = catalog.columns.get(reference_index).get(row_index)
+                matches = match reference
+                    Text(value) => value.len() > target_prefix.len() && value.slice(0, target_prefix.len()).eq(&target_prefix) != 0
+                    _ => false
+                if matches
+                    child_name = match catalog.columns.get(table_index).get(row_index)
+                        Text(value) => value.clone()
+                        _ => d""
+                    child_column = match catalog.columns.get(column_index).get(row_index)
+                        Text(value) => value.clone()
+                        _ => d""
+                    child_result = open_table(data_dir, &child_name)
+                    match child_result
+                        TableError(_) => ()
+                        TableOk(child_table) =>
+                            options_result = QdbSchemaCatalog.load(data_dir, &child_name, &child_table)
+                            match options_result
+                                SchemaCatalogError(_) => ()
+                                SchemaCatalogOk(options) =>
+                                    child_index = sql_column_index(&child_table, &child_column)
+                                    if child_index >= 0 && (options.get(child_index).on_delete_cascade || options.get(child_index).on_update_cascade)
+                                        found = true
+                row_index = row_index + 1
+            found
+
+static QdbServer.cascade_mutation(data_dir: &String, table_name: &String, table: &Table, rows: &List[List[Scalar]], changes: &List[QdbCascadeChange]) -> Error ! io, alloc
+    nonce = uptime_ms()
+    stage_root = data_dir + "/.qdb-sal-cascade-" + nonce.to_str()
+    if Path.new(stage_root.clone()).mkdir() < 0
+        return error_new(d"cannot create foreign-key cascade staging directory")
+    source_db = data_dir + "/db"
+    stage_db = stage_root + "/db"
+    copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+    if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return error_new(d"cannot stage foreign-key cascade database")
+    staged_table = match open_table(&stage_root, table_name)
+        TableError(err) =>
+            QdbStorageWriter.remove_tree(&stage_root)
+            return err
+        TableOk(value) => value
+    initial_options = match QdbSchemaCatalog.load(&stage_root, table_name, &staged_table)
+        SchemaCatalogError(err) =>
+            QdbStorageWriter.remove_tree(&stage_root)
+            return err
+        SchemaCatalogOk(value) => value
+    initial = QdbCascadeWorkingTable(table_name.clone(), staged_table, initial_options, rows.clone())
+    working = List.new[QdbCascadeWorkingTable]()
+    working.push(initial)
+    batches = List.new[QdbCascadeBatch]()
+    batches.push(QdbCascadeBatch(table_name.clone(), changes.clone()))
+    transitions = List.new[QdbCascadeTransition]()
+    cascade_error = QdbServer.apply_cascade_batches(&stage_root, &mut working, &mut batches, &mut transitions)
+    if cascade_error.message.len() > 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return cascade_error
+    validation_error = QdbServer.publish_cascade_rows(&stage_root, &working)
+    if validation_error.message.len() > 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return validation_error
+    publisher = QdbDatabasePublish(data_dir.clone(), stage_root.clone())
+    if publisher.publish() < 0
+        QdbDatabasePublish.recover(data_dir)
+        QdbStorageWriter.remove_tree(&stage_root)
+        return error_new(d"foreign-key cascade failed while publishing the database")
+    error_new(d"")
+
+static QdbServer.find_cascade_table(tables: &List[QdbCascadeWorkingTable], name: &String) -> Int
+    index = 0
+    while index < tables.len()
+        if tables.get(index).name.eq(name) != 0
+            return index
+        index = index + 1
+    -1
+
+static QdbServer.cascade_transition_seen(transitions: &List[QdbCascadeTransition], candidate: &QdbCascadeTransition) -> Bool ! alloc
+    index = 0
+    while index < transitions.len()
+        prior = transitions.get(index)
+        same = prior.parent_table.eq(&candidate.parent_table) != 0 && prior.parent_columns.eq(&candidate.parent_columns) != 0 && prior.child_table.eq(&candidate.child_table) != 0 && prior.child_columns.eq(&candidate.child_columns) != 0 && QdbServer.same_cascade_values(&prior.before, &candidate.before)
+        if (prior.deleted && !candidate.deleted) || (!prior.deleted && candidate.deleted)
+            same = false
+        if same && !candidate.deleted
+            same = QdbServer.same_cascade_values(&prior.after, &candidate.after)
+        if same
+            return true
+        index = index + 1
+    false
+
+static QdbServer.same_cascade_values(left: &List[Scalar], right: &List[Scalar]) -> Bool ! alloc
+    if left.len() != right.len()
+        return false
+    index = 0
+    while index < left.len()
+        if QdbSchemaCatalog.same_value(left.get(index), right.get(index)) == 0
+            return false
+        index = index + 1
+    true
+
+static QdbServer.apply_cascade_batches(data_dir: &String, working: &mut List[QdbCascadeWorkingTable], batches: &mut List[QdbCascadeBatch], transitions: &mut List[QdbCascadeTransition]) -> Error ! io, alloc
+    batch_index = 0
+    cascade_error = error_new(d"")
+    while batch_index < batches.len() && cascade_error.message.len() == 0
+        batch = batches.get(batch_index).clone()
+        parent_work_index = QdbServer.find_cascade_table(working, &batch.table_name)
+        if parent_work_index < 0
+            return error_new(d"cascade parent table disappeared")
+        parent_work = working.get(parent_work_index).clone()
+        parent_prefix = batch.table_name + "."
+        catalog_result = open_table(data_dir, &SCHEMA_CATALOG_TABLE)
+        catalog_error = match catalog_result.clone()
+            TableError(err) => err
+            TableOk(_) => error_new(d"")
+        if catalog_error.message.len() > 0
+            return catalog_error
+        catalog = match catalog_result
+            TableError(_) => parent_work.table.clone()
+            TableOk(value) => value
+        catalog_table_index = QdbSchemaCatalog.column_index(&catalog, &d"table_name")
+        catalog_column_index = QdbSchemaCatalog.column_index(&catalog, &d"column_name")
+        catalog_reference_index = QdbSchemaCatalog.column_index(&catalog, &d"reference")
+        if catalog_table_index < 0 || catalog_column_index < 0 || catalog_reference_index < 0
+            return error_new(d"native schema catalog has an unsupported layout")
+        processed_groups = List.new[String]()
+        catalog_row = 0
+        while catalog_row < catalog.row_count && cascade_error.message.len() == 0
+            reference_scalar = catalog.columns.get(catalog_reference_index).get(catalog_row)
+            reference = match reference_scalar
+                Text(value) => value.clone()
+                _ => d""
+            if reference.len() > parent_prefix.len() && reference.slice(0, parent_prefix.len()).eq(&parent_prefix) != 0
+                child_name_scalar = catalog.columns.get(catalog_table_index).get(catalog_row)
+                child_column_scalar = catalog.columns.get(catalog_column_index).get(catalog_row)
+                child_name = match child_name_scalar
+                    Text(value) => value.clone()
+                    _ => d""
+                child_column_name = match child_column_scalar
+                    Text(value) => value.clone()
+                    _ => d""
+                if child_name.len() == 0 || child_column_name.len() == 0
+                    return error_new(d"native schema catalog has invalid text data")
+                child_work_index = QdbServer.find_cascade_table(working, &child_name)
+                if child_work_index < 0
+                    child_table_result = open_table(data_dir, &child_name)
+                    child_table_error = match child_table_result.clone()
+                        TableError(err) => err
+                        TableOk(_) => error_new(d"")
+                    if child_table_error.message.len() > 0
+                        return child_table_error
+                    child_table = match child_table_result
+                        TableError(_) => parent_work.table.clone()
+                        TableOk(value) => value
+                    child_options_result = QdbSchemaCatalog.load(data_dir, &child_name, &child_table)
+                    child_options_error = match child_options_result.clone()
+                        SchemaCatalogError(err) => err
+                        SchemaCatalogOk(_) => error_new(d"")
+                    if child_options_error.message.len() > 0
+                        return child_options_error
+                    child_options = match child_options_result
+                        SchemaCatalogError(_) => List.new[QdbSchemaOption]()
+                        SchemaCatalogOk(value) => value
+                    child_rows = QdbServer.table_rows(&child_table)
+                    working.push(QdbCascadeWorkingTable(child_name.clone(), child_table, child_options, child_rows))
+                    child_work_index = working.len() - 1
+                child_work = working.get(child_work_index).clone()
+                child_column_index = sql_column_index(&child_work.table, &child_column_name)
+                if child_column_index < 0 || child_column_index >= child_work.options.len()
+                    return error_new(d"foreign-key column does not exist")
+                child_option = child_work.options.get(child_column_index)
+                constraint_name = if child_option.reference_name.len() > 0
+                    child_option.reference_name.clone()
+                else
+                    child_column_name.clone()
+                group_key = child_name + "|" + constraint_name
+                already_processed = false
+                processed_index = 0
+                while processed_index < processed_groups.len()
+                    if processed_groups.get(processed_index).eq(&group_key) != 0
+                        already_processed = true
+                    processed_index = processed_index + 1
+                if !already_processed
+                    processed_groups.push(group_key)
+                    child_indexes = List.new[Int]()
+                    parent_indexes = List.new[Int]()
+                    child_columns = d""
+                    parent_columns = d""
+                    on_delete = child_option.on_delete_cascade
+                    on_update = child_option.on_update_cascade
+                    scan = 0
+                    while scan < child_work.options.len()
+                        member_option = child_work.options.get(scan)
+                        same_constraint = if member_option.reference_name.len() > 0
+                            member_option.reference_name.eq(&constraint_name) != 0
+                        else
+                            member_option.name.eq(&constraint_name) != 0
+                        member_matches = member_option.reference.len() > parent_prefix.len() && member_option.reference.slice(0, parent_prefix.len()).eq(&parent_prefix) != 0 && same_constraint
+                        if member_matches
+                            member_column = member_option.reference.slice(parent_prefix.len(), member_option.reference.len())
+                            parent_column_index = sql_column_index(&parent_work.table, &member_column)
+                            if parent_column_index < 0
+                                return error_new(d"foreign-key target column does not exist")
+                            if child_columns.len() > 0
+                                child_columns = child_columns + ","
+                                parent_columns = parent_columns + ","
+                            child_columns = child_columns + member_option.name
+                            parent_columns = parent_columns + member_column
+                            if (member_option.on_delete_cascade && !on_delete) || (!member_option.on_delete_cascade && on_delete) || (member_option.on_update_cascade && !on_update) || (!member_option.on_update_cascade && on_update)
+                                return error_new(d"inconsistent actions within composite foreign key")
+                            child_indexes.push(scan)
+                            parent_indexes.push(parent_column_index)
+                        scan = scan + 1
+                    child_rows = child_work.rows.clone()
+                    removed = List.new[Bool]()
+                    row_index = 0
+                    while row_index < child_rows.len()
+                        removed.push(false)
+                        row_index = row_index + 1
+                    child_changes = List.new[QdbCascadeChange]()
+                    change_index = 0
+                    while change_index < batch.changes.len() && cascade_error.message.len() == 0
+                        change = batch.changes.get(change_index)
+                        old_values = List.new[Scalar]()
+                        new_values = List.new[Scalar]()
+                        old_has_null = false
+                        key_changed = change.deleted
+                        member = 0
+                        while member < parent_indexes.len()
+                            parent_column_index = *parent_indexes.get(member)
+                            old_value = change.before.get(parent_column_index).clone()
+                            old_values.push(old_value.clone())
+                            if scalar_is_null(&old_value)
+                                old_has_null = true
+                            if !change.deleted
+                                new_value = change.after.get(parent_column_index).clone()
+                                new_values.push(new_value.clone())
+                                if QdbSchemaCatalog.same_value(&old_value, &new_value) == 0
+                                    key_changed = true
+                            member = member + 1
+                        if !old_has_null && key_changed
+                            matching = List.new[Int]()
+                            child_row = 0
+                            while child_row < child_rows.len()
+                                is_removed = *removed.get(child_row)
+                                child_has_null = false
+                                equal_tuple = true
+                                member = 0
+                                while member < child_indexes.len()
+                                    child_value = child_rows.get(child_row).get(*child_indexes.get(member))
+                                    old_value = old_values.get(member)
+                                    if scalar_is_null(&child_value)
+                                        child_has_null = true
+                                    elsif QdbSchemaCatalog.same_value(&child_value, &old_value) == 0
+                                        equal_tuple = false
+                                    member = member + 1
+                                if !is_removed && !child_has_null && equal_tuple
+                                    matching.push(child_row)
+                                child_row = child_row + 1
+                            if matching.len() > 0
+                                cascades = if change.deleted
+                                    on_delete
+                                else
+                                    on_update
+                                if !cascades
+                                    cascade_error = error_new("cannot change `" + batch.table_name + "` row referenced by `" + child_name + "`")
+                                else
+                                    transition = QdbCascadeTransition(batch.table_name.clone(), parent_columns.clone(), child_name.clone(), child_columns.clone(), old_values.clone(), new_values.clone(), change.deleted)
+                                    if QdbServer.cascade_transition_seen(transitions, &transition)
+                                        cascade_error = error_new("cyclic foreign-key cascade revisited `" + batch.table_name + "` -> `" + child_name + "`")
+                                    else
+                                        transitions.push(transition)
+                                        match_count = 0
+                                        while match_count < matching.len()
+                                            affected_row_index = *matching.get(match_count)
+                                            before_row = child_rows.get(affected_row_index).clone()
+                                            if change.deleted
+                                                child_changes.push(QdbCascadeChange(before_row.clone(), List.new[Scalar](), true))
+                                                removed.set(affected_row_index, true)
+                                            else
+                                                after_row = before_row.clone()
+                                                member = 0
+                                                while member < child_indexes.len()
+                                                    after_row.set(*child_indexes.get(member), new_values.get(member).clone())
+                                                    member = member + 1
+                                                child_rows.set(affected_row_index, after_row.clone())
+                                                child_changes.push(QdbCascadeChange(before_row, after_row, false))
+                                            match_count = match_count + 1
+                        change_index = change_index + 1
+                    if child_changes.len() > 0
+                        retained_rows = List.new[List[Scalar]]()
+                        row_index = 0
+                        while row_index < child_rows.len()
+                            if !*removed.get(row_index)
+                                retained_rows.push(child_rows.get(row_index).clone())
+                            row_index = row_index + 1
+                        child_work.rows = retained_rows
+                        working.set(child_work_index, child_work)
+                        batches.push(QdbCascadeBatch(child_name, child_changes))
+            catalog_row = catalog_row + 1
+        batch_index = batch_index + 1
+    cascade_error
+
+static QdbServer.publish_cascade_rows(data_dir: &String, working: &List[QdbCascadeWorkingTable]) -> Error ! io, alloc
+    index = 0
+    while index < working.len()
+        state = working.get(index)
+        replaced = QdbStorageWriter.replace_rows(data_dir, &state.name, &state.rows)
+        replace_error = match replaced
+            WriterError(err) => err
+            WriterOk(_) => error_new(d"")
+        if replace_error.message.len() > 0
+            return replace_error
+        index = index + 1
+    index = 0
+    while index < working.len()
+        state = working.get(index)
+        table_result = open_table(data_dir, &state.name)
+        table_error = match table_result.clone()
+            TableError(err) => err
+            TableOk(_) => error_new(d"")
+        if table_error.message.len() > 0
+            return table_error
+        table = match table_result
+            TableError(_) => state.table.clone()
+            TableOk(value) => value
+        rows = QdbServer.table_rows(&table)
+        schema_error = QdbSchemaCatalog.validate(&state.name, &table, &state.options, &rows)
+        if schema_error.message.len() > 0
+            return schema_error
+        foreign_error = QdbServer.validate_foreign_key_rows(data_dir, &state.name, &table, &state.options, &rows)
+        if foreign_error.message.len() > 0
+            return foreign_error
+        reference_error = QdbServer.validate_no_referenced_rows(data_dir, &state.name, &state.table, &rows)
+        if reference_error.message.len() > 0
+            return reference_error
+        index = index + 1
+    error_new(d"")
+
+static QdbServer.compare_i64(left: Int, right: Int, operator: Int) -> Bool
+    if operator == 2
+        if left < right
+            true
+        else
+            false
+    elsif operator == 3
+        if left <= right
+            true
+        else
+            false
+    elsif operator == 4
+        if left > right
+            true
+        else
+            false
+    elsif operator == 5
+        left >= right
+    else
+        false
+
+static QdbServer.compare_float(left: Float, right: Float, operator: Int) -> Bool
+    if operator == 2
+        if left < right
+            true
+        else
+            false
+    elsif operator == 3
+        if left <= right
+            true
+        else
+            false
+    elsif operator == 4
+        if left > right
+            true
+        else
+            false
+    elsif operator == 5
+        left >= right
+    else
+        false
+
+method QdbServer.execute_create_or_select(&self, fd: Int, sql: &String, json_response: Bool) -> Unit ! io, alloc
+    alter_position = QdbSqlAlter.skip_space(sql, 0)
+    constraint_handled = false
+    if QdbSqlAlter.keyword_at(sql, alter_position, &d"alter")
+        constraint_handled = QdbServer.execute_add_constraint_http(fd, &self.data_dir, sql, json_response)
+    if constraint_handled
+        return
+    if sql.len() == 0
+        if json_response
+            body = QdbServer.query_error_json(sql, &d"query is empty", 0, false)
+            QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+        else
+            QdbServer.respond(fd, &d"400 Bad Request", &d"text/plain; charset=utf-8", &d"query is empty\n")
+    else
+        match QdbSqlCreate.parse(sql)
+            SqlCreateParsed(name, columns, options) =>
+                match QdbServer.create_table(&self.data_dir, &name, &columns, &options)
+                    ErrorResultErr(err) =>
+                        if json_response
+                            body = QdbServer.query_error_json(sql, &err.message, 0, false)
+                            QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                        else
+                            QdbServer.respond_plain_error(fd, &err.message)
+                    ErrorResultOk(_) =>
+                        if json_response
+                            quoted = SqlQuery.json_quote(sql)
+                            body = "{\"query\":" + quoted + ",\"columns\":[],\"timestamp\":-1,\"dataset\":[],\"count\":0}"
+                            QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &body)
+                        else
+                            QdbServer.respond(fd, &d"200 OK", &d"text/tab-separated-values; charset=utf-8", &d"")
+            SqlCreateError(err) =>
+                if json_response
+                    body = QdbServer.query_error_json(sql, &err.message, err.position, err.has_position)
+                    QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                else
+                    QdbServer.respond_plain_error(fd, &err.message)
+            SqlCreateNotCreate =>
+                match QdbSqlDrop.parse(sql)
+                    SqlDropParsed(table_name, if_exists) =>
+                        self.execute_drop(fd, sql, &table_name, if_exists, json_response)
+                    SqlDropError(err) =>
+                        if json_response
+                            body = QdbServer.query_error_json(sql, &err.message, 0, false)
+                            QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                        else
+                            QdbServer.respond_plain_error(fd, &err.message)
+                    SqlDropNotDrop =>
+                        alter_position = QdbSqlAlter.skip_space(sql, 0)
+                        alter_result = if QdbSqlAlter.keyword_at(sql, alter_position, &d"alter")
+                            QdbSqlAlter.parse(sql)
+                        else
+                            SqlAlterNotAlter
+                        match alter_result
+                            SqlAlterParsed(table_name, column, option, if_not_exists) =>
+                                alter_error = QdbServer.alter_add_column(&self.data_dir, &table_name, &column, &option, if_not_exists)
+                                if alter_error.message.len() > 0
+                                    if json_response
+                                        body = QdbServer.query_error_json(sql, &alter_error.message, 0, false)
+                                        QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                                    else
+                                        QdbServer.respond_plain_error(fd, &alter_error.message)
+                                elsif json_response
+                                    quoted = SqlQuery.json_quote(sql)
+                                    body = "{\"query\":" + quoted + ",\"columns\":[],\"timestamp\":-1,\"dataset\":[],\"count\":0}"
+                                    QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &body)
+                                else
+                                    QdbServer.respond(fd, &d"200 OK", &d"text/tab-separated-values; charset=utf-8", &d"")
+                            SqlAlterError(err) =>
+                                if json_response
+                                    body = QdbServer.query_error_json(sql, &err.message, 0, false)
+                                    QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                                else
+                                    QdbServer.respond_plain_error(fd, &err.message)
+                            SqlAlterNotAlter =>
+                                match SqlQuery.parse(sql)
+                                    SqlQueryParseError(err) =>
+                                        if json_response
+                                            body = QdbServer.query_error_json(sql, &err.message, err.position, err.has_position)
+                                            QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                                        else
+                                            QdbServer.respond_plain_error(fd, &err.message)
+                                    SqlQueryParsed(query) =>
+                                        result = if json_response
+                                            query.run_json(&self.data_dir, sql)
+                                        else
+                                            query.run(&self.data_dir)
+                                        match result
+                                            SqlQueryRunError(err) =>
+                                                if json_response
+                                                    body = QdbServer.query_error_json(sql, &err.message, err.position, err.has_position)
+                                                    QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                                                else
+                                                    QdbServer.respond_plain_error(fd, &err.message)
+                                            SqlQueryOutput(output) =>
+                                                content_type = if json_response
+                                                    d"application/json; charset=utf-8"
+                                                else
+                                                    d"text/tab-separated-values; charset=utf-8"
+                                                QdbServer.respond(fd, &d"200 OK", &content_type, &output)
+
+static QdbServer.execute_add_constraint_http(fd: Int, data_dir: &String, sql: &String, json_response: Bool) -> Bool ! io, alloc
+    position = QdbSqlAlter.skip_space(sql, 0)
+    if !QdbSqlAlter.keyword_at(sql, position, &d"alter")
+        return false
+    match QdbSqlAlter.parse(sql)
+        SqlAlterNotAlter => false
+        SqlAlterError(err) =>
+            if json_response
+                body = QdbServer.query_error_json(sql, &err.message, 0, false)
+                QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+            else
+                QdbServer.respond_plain_error(fd, &err.message)
+            true
+        SqlAlterConstraintParsed(table_name, constraint_name, column_name, kind) =>
+            alter_error = QdbServer.alter_add_constraint(data_dir, &table_name, &constraint_name, &column_name, &kind)
+            if alter_error.message.len() > 0
+                if json_response
+                    body = QdbServer.query_error_json(sql, &alter_error.message, 0, false)
+                    QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                else
+                    QdbServer.respond_plain_error(fd, &alter_error.message)
+            elsif json_response
+                quoted = SqlQuery.json_quote(sql)
+                body = "{\"query\":" + quoted + ",\"columns\":[],\"timestamp\":-1,\"dataset\":[],\"count\":0}"
+                QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &body)
+            else
+                QdbServer.respond(fd, &d"200 OK", &d"text/tab-separated-values; charset=utf-8", &d"")
+            true
+        SqlAlterForeignKeyParsed(table_name, constraint_name, column_name, parent_table, parent_column, on_delete, on_update) =>
+            alter_error = QdbServer.alter_add_foreign_key(data_dir, &table_name, &constraint_name, &column_name, &parent_table, &parent_column, on_delete, on_update)
+            if alter_error.message.len() > 0
+                if json_response
+                    body = QdbServer.query_error_json(sql, &alter_error.message, 0, false)
+                    QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                else
+                    QdbServer.respond_plain_error(fd, &alter_error.message)
+            elsif json_response
+                quoted = SqlQuery.json_quote(sql)
+                body = "{\"query\":" + quoted + ",\"columns\":[],\"timestamp\":-1,\"dataset\":[],\"count\":0}"
+                QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &body)
+            else
+                QdbServer.respond(fd, &d"200 OK", &d"text/tab-separated-values; charset=utf-8", &d"")
+            true
+        SqlAlterDropConstraintParsed(table_name, constraint_name, if_exists) =>
+            alter_error = QdbServer.alter_drop_constraint(data_dir, &table_name, &constraint_name, if_exists)
+            if alter_error.message.len() > 0
+                if json_response
+                    body = QdbServer.query_error_json(sql, &alter_error.message, 0, false)
+                    QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+                else
+                    QdbServer.respond_plain_error(fd, &alter_error.message)
+            elsif json_response
+                quoted = SqlQuery.json_quote(sql)
+                body = "{\"query\":" + quoted + ",\"columns\":[],\"timestamp\":-1,\"dataset\":[],\"count\":0}"
+                QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &body)
+            else
+                QdbServer.respond(fd, &d"200 OK", &d"text/tab-separated-values; charset=utf-8", &d"")
+            true
+        SqlAlterParsed(_, _, _, _) => false
+
+method QdbServer.execute_insert(&self, fd: Int, sql: &String, table_name: &String, supplied_columns: &List[String], supplied_values: &List[Scalar], has_columns: Bool, json_response: Bool) -> Unit ! io, alloc
+    err = QdbServer.insert_values(&self.data_dir, table_name, supplied_columns, supplied_values, has_columns)
+    if err.message.len() > 0
+        if json_response
+            body = QdbServer.query_error_json(sql, &err.message, 0, false)
+            QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+        else
+            QdbServer.respond_plain_error(fd, &err.message)
+    elsif json_response
+        quoted = SqlQuery.json_quote(sql)
+        body = "{\"query\":" + quoted + ",\"columns\":[],\"timestamp\":-1,\"dataset\":[],\"count\":0}"
+        QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &body)
+    else
+        QdbServer.respond(fd, &d"200 OK", &d"text/tab-separated-values; charset=utf-8", &d"")
+
+method QdbServer.execute_insert_many(&self, fd: Int, sql: &String, table_name: &String, supplied_columns: &List[String], supplied_rows: &List[List[Scalar]], has_columns: Bool, json_response: Bool) -> Unit ! io, alloc
+    err = QdbServer.insert_many_values(&self.data_dir, table_name, supplied_columns, supplied_rows, has_columns)
+    if err.message.len() > 0
+        if json_response
+            body = QdbServer.query_error_json(sql, &err.message, 0, false)
+            QdbServer.respond(fd, &d"400 Bad Request", &d"application/json; charset=utf-8", &body)
+        else
+            QdbServer.respond_plain_error(fd, &err.message)
+    elsif json_response
+        quoted = SqlQuery.json_quote(sql)
+        body = "{\"query\":" + quoted + ",\"columns\":[],\"timestamp\":-1,\"dataset\":[],\"count\":0}"
+        QdbServer.respond(fd, &d"200 OK", &d"application/json; charset=utf-8", &body)
+    else
+        QdbServer.respond(fd, &d"200 OK", &d"text/tab-separated-values; charset=utf-8", &d"")
+
+static QdbServer.insert_values(data_dir: &String, table_name: &String, supplied_columns: &List[String], supplied_values: &List[Scalar], has_columns: Bool) -> Error ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => err
+        TableOk(table) =>
+            schema_load = QdbSchemaCatalog.load(data_dir, table_name, &table)
+            schema_snapshot = schema_load.clone()
+            schema_error = match schema_snapshot
+                SchemaCatalogError(err) => err
+                SchemaCatalogOk(_) => error_new(d"")
+            if schema_error.message.len() > 0
+                return schema_error
+            schema_options = match schema_load
+                SchemaCatalogError(_) => List.new[QdbSchemaOption]()
+                SchemaCatalogOk(options) => options
+            target_columns = List.new[String]()
+            if has_columns
+                index = 0
+                while index < supplied_columns.len()
+                    target_columns.push(supplied_columns.get(index).dup())
+                    index = index + 1
+            else
+                index = 0
+                while index < table.meta.columns.len()
+                    target_columns.push(table.meta.columns.get(index).name.dup())
+                    index = index + 1
+            if target_columns.len() != supplied_values.len()
+                return error_new("INSERT has " + target_columns.len().to_str() + " target columns but " + supplied_values.len().to_str() + " values")
+            row = List.new[Scalar]()
+            assigned = List.new[Bool]()
+            index = 0
+            while index < table.meta.columns.len()
+                row.push(Null)
+                assigned.push(false)
+                index = index + 1
+            error = error_new(d"")
+            index = 0
+            while index < target_columns.len() && error.message.len() == 0
+                name = target_columns.get(index)
+                column_index = sql_column_index(&table, &name)
+                if column_index < 0
+                    error = error_new("column `" + name + "` does not exist in `" + table_name + "`")
+                elsif *assigned.get(column_index)
+                    error = error_new("duplicate INSERT target column `" + name + "`")
+                else
+                    column = table.meta.columns.get(column_index)
+                    value = supplied_values.get(index)
+                    match QdbServer.coerce_insert_value(&value, column.tag, &column.name)
+                        InsertCoerceError(err) =>
+                            error = err
+                        InsertCoerceValue(converted) =>
+                            row.set(column_index, converted)
+                            assigned.set(column_index, true)
+                index = index + 1
+            if error.message.len() > 0
+                error
+            else
+                default_error = QdbSchemaCatalog.apply_defaults(&schema_options, &mut row, &mut assigned)
+                if default_error.message.len() > 0
+                    default_error
+                else
+                    native_default_error = QdbServer.apply_native_insert_defaults(&table, &schema_options, &mut row, &mut assigned)
+                    if native_default_error.message.len() > 0
+                        native_default_error
+                    else
+                        conversion_error = error_new(d"")
+                        index = 0
+                        while index < row.len() && conversion_error.message.len() == 0
+                            option = schema_options.get(index)
+                            if option.default_expr.len() > 0 && option.default_expr.eq(&d"now()") == 0 && option.default_expr.eq(&d"current_timestamp") == 0
+                                value = row.get(index)
+                                column = table.meta.columns.get(index)
+                                converted_result = QdbServer.coerce_insert_value(&value, column.tag, &column.name)
+                                converted_snapshot = converted_result.clone()
+                                converted_error = match converted_snapshot
+                                    InsertCoerceError(err) => err
+                                    InsertCoerceValue(_) => error_new(d"")
+                                if converted_error.message.len() > 0
+                                    conversion_error = converted_error
+                                else
+                                    converted_value = match converted_result
+                                        InsertCoerceError(_) => Null
+                                        InsertCoerceValue(converted) => converted
+                                    row.set(index, converted_value)
+                                    assigned.set(index, true)
+                            index = index + 1
+                        if conversion_error.message.len() > 0
+                            return conversion_error
+                        rows = List.new[List[Scalar]]()
+                        row_index = 0
+                        while row_index < table.row_count
+                            existing = List.new[Scalar]()
+                            column_index = 0
+                            while column_index < table.meta.columns.len()
+                                existing.push(table.columns.get(column_index).get(row_index).clone())
+                                column_index = column_index + 1
+                            rows.push(existing)
+                            row_index = row_index + 1
+                        rows.push(row.clone())
+                        constraint_error = QdbSchemaCatalog.validate(table_name, &table, &schema_options, &rows)
+                        if constraint_error.message.len() > 0
+                            constraint_error
+                        else
+                            foreign_key_error = QdbServer.validate_foreign_key_rows(data_dir, table_name, &table, &schema_options, &rows)
+                            if foreign_key_error.message.len() > 0
+                                foreign_key_error
+                            else
+                                match QdbStorageWriter.append_row_mode(data_dir, table_name, &row, false)
+                                    WriterError(err) => err
+                                    WriterOk(_) => error_new(d"")
+
+
+static QdbServer.insert_many_values(data_dir: &String, table_name: &String, supplied_columns: &List[String], supplied_rows: &List[List[Scalar]], has_columns: Bool) -> Error ! io, alloc
+    if supplied_rows.len() < 2
+        return error_new(d"multi-row INSERT requires at least two VALUES rows")
+    match open_table(data_dir, table_name)
+        TableError(err) => err
+        TableOk(table) =>
+            if table.meta.timestamp_index != -1
+                return error_new(d"multi-row INSERT currently requires no designated timestamp")
+            stage_root = data_dir + "/.qdb-sal-multi-insert-" + uptime_ms().to_str()
+            stage_db = stage_root + "/db"
+            source_db = data_dir + "/db"
+            if Path.new(stage_root.clone()).mkdir() < 0
+                return error_new(d"cannot create multi-row INSERT staging directory")
+            if Path.new(source_db.clone()).is_dir() != 0
+                copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+                if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+                    QdbStorageWriter.remove_tree(&stage_root)
+                    return error_new(d"cannot copy database for multi-row INSERT")
+            elsif Path.new(stage_db.clone()).mkdir() < 0
+                QdbStorageWriter.remove_tree(&stage_root)
+                return error_new(d"cannot create staged database for multi-row INSERT")
+            failure = error_new(d"")
+            row_index = 0
+            while row_index < supplied_rows.len() && failure.message.len() == 0
+                values = supplied_rows.get(row_index)
+                failure = QdbServer.insert_values(&stage_root, table_name, supplied_columns, &values, has_columns)
+                row_index = row_index + 1
+            if failure.message.len() > 0
+                QdbStorageWriter.remove_tree(&stage_root)
+                failure
+            elsif QdbDatabasePublish(data_dir.clone(), stage_root.clone()).publish() < 0
+                QdbDatabasePublish.recover(data_dir)
+                QdbStorageWriter.remove_tree(&stage_root)
+                error_new(d"cannot atomically publish multi-row INSERT")
+            else
+                error_new(d"")
+
+static QdbServer.apply_native_insert_defaults(table: &Table, options: &List[QdbSchemaOption], values: &mut List[Scalar], assigned: &mut List[Bool]) -> Error ! io, alloc
+    index = 0
+    while index < table.meta.columns.len()
+        if !*assigned.get(index)
+            column = table.meta.columns.get(index)
+            value = values.get(index)
+            if scalar_is_null(&value) && column.tag == TAG_LONG && column.name.eq(&d"id") != 0
+                maximum = if table.row_count == 0
+                    table.txn.txn
+                else
+                    0
+                row_index = 0
+                current = table.columns.get(index)
+                while row_index < current.len()
+                    stored = current.get(row_index)
+                    match stored
+                        Long(number) =>
+                            if number > maximum
+                                maximum = number
+                        _ => ()
+                    row_index = row_index + 1
+                if maximum >= 9223372036854775807
+                    return error_new(d"bigserial id overflow")
+                values.set(index, Long(maximum + 1))
+                assigned.set(index, true)
+            elsif scalar_is_null(&value) && column.tag == TAG_BOOLEAN
+                values.set(index, Boolean(false))
+                assigned.set(index, true)
+            elsif scalar_is_null(&value) && column.tag == TAG_TIMESTAMP && (QdbServer.timestamp_default_name(&column.name) || options.get(index).default_expr.eq(&d"now()") != 0 || options.get(index).default_expr.eq(&d"current_timestamp") != 0)
+                clock = Bytes.new(TIMESPEC_SIZE)
+                if clock_gettime_buf(CLOCK_REALTIME, &clock) < 0
+                    return error_new(d"cannot read wall clock for timestamp default")
+                micros = clock.get_i64(TIMESPEC_OFF_SEC) * 1000000 + clock.get_i64(TIMESPEC_OFF_NSEC) / 1000
+                if micros < 0
+                    return error_new(d"timestamp overflow")
+                values.set(index, Timestamp(micros))
+                assigned.set(index, true)
+        index = index + 1
+    error_new(d"")
+
+static QdbServer.timestamp_default_name(name: &String) -> Bool ! alloc
+    name.eq(&d"applied_at") != 0 || (name.len() >= 3 && name.slice(name.len() - 3, name.len()).eq(&d"_at") != 0)
+
+static QdbServer.create_table(data_dir: &String, table_name: &String, columns: &List[QdbColumnDefinition], options: &List[QdbSchemaOption]) -> CreateResult ! io, alloc
+    has_options = false
+    index = 0
+    while index < options.len()
+        option = options.get(index)
+        if option.not_null || option.primary_key || option.unique || option.default_expr.len() > 0 || option.reference.len() > 0
+            has_options = true
+        index = index + 1
+    if !has_options
+        return QdbStorageCreate.create(data_dir, table_name, columns)
+    nonce = uptime_ms().to_str()
+    stage_root = data_dir + "/.qdb-sal-schema-create-" + nonce
+    stage_db = stage_root + "/db"
+    source_db = data_dir + "/db"
+    source_exists = Path.new(source_db.clone()).is_dir() != 0
+    if Path.new(stage_root.clone()).mkdir() < 0
+        return ErrorResultErr(error_new(d"cannot create schema staging directory"))
+    if source_exists
+        copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+        if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+            QdbStorageWriter.remove_tree(&stage_root)
+            return ErrorResultErr(error_new(d"cannot copy database into schema staging"))
+    elsif Path.new(stage_db.clone()).mkdir() < 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return ErrorResultErr(error_new(d"cannot create staged database directory"))
+    create_result = QdbStorageCreate.create(&stage_root, table_name, columns)
+    create_error = match create_result
+        ErrorResultErr(err) => err
+        ErrorResultOk(_) => error_new(d"")
+    if create_error.message.len() > 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return ErrorResultErr(create_error)
+    reference_error = QdbServer.validate_foreign_key_targets(&stage_root, table_name, columns, options)
+    if reference_error.message.len() > 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return ErrorResultErr(reference_error)
+    schema_error = QdbSchemaCatalog.persist(&stage_root, table_name, options)
+    if schema_error.message.len() > 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return ErrorResultErr(schema_error)
+    if QdbDatabasePublish(data_dir.clone(), stage_root.clone()).publish() < 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return ErrorResultErr(error_new(d"cannot publish schema and table transaction"))
+    ErrorResultOk(0)
+
+static QdbServer.alter_add_column(data_dir: &String, table_name: &String, column: &QdbColumnDefinition, option: &QdbSchemaOption, if_not_exists: Bool) -> Error ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => err
+        TableOk(table) => QdbServer.alter_add_column_for_table(data_dir, table_name, column, option, if_not_exists, &table)
+
+static QdbServer.alter_add_column_for_table(data_dir: &String, table_name: &String, column: &QdbColumnDefinition, option: &QdbSchemaOption, if_not_exists: Bool, table: &Table) -> Error ! io, alloc
+    existing = sql_column_index(table, &column.name)
+    if existing >= 0
+        if if_not_exists
+            return error_new(d"")
+        return error_new("column `" + column.name + "` already exists in `" + table_name + "`")
+    schema_load = QdbSchemaCatalog.load(data_dir, table_name, table)
+    schema_error = match schema_load
+        SchemaCatalogError(err) => err
+        SchemaCatalogOk(_) => error_new(d"")
+    if schema_error.message.len() > 0
+        return schema_error
+    default_value = Null
+    default_error = error_new(d"")
+    if option.default_expr.len() > 0
+        if option.default_expr.eq(&d"now()") != 0 || option.default_expr.eq(&d"current_timestamp") != 0
+            default_error = error_new(d"timestamp expression defaults are unsupported for ALTER TABLE ADD COLUMN")
+        else
+            match QdbSqlInsert.parse(&("INSERT INTO qdb_alter_default VALUES (" + option.default_expr + ")"))
+                SqlInsertParsed(_, _, values, _) =>
+                    if values.len() != 1
+                        default_error = error_new(d"ALTER TABLE DEFAULT must be a scalar literal")
+                    else
+                        match QdbServer.coerce_insert_value(&values.get(0), column.type_tag, &column.name)
+                            InsertCoerceError(err) =>
+                                default_error = err
+                            InsertCoerceValue(value) =>
+                                default_value = value
+                SqlInsertParsedMany(_, _, _, _) =>
+                    default_error = error_new(d"ALTER TABLE DEFAULT requires one scalar literal")
+                SqlInsertError(err) =>
+                    default_error = err
+                SqlInsertNotInsert =>
+                    default_error = error_new(d"invalid ALTER TABLE DEFAULT literal")
+    if default_error.message.len() > 0
+        return default_error
+    if option.not_null && table.row_count > 0 && scalar_is_null(&default_value)
+        return error_new("null value in column `" + column.name + "` violates not-null constraint")
+    if (option.unique || option.primary_key) && table.row_count > 1 && !scalar_is_null(&default_value)
+        kind = if option.primary_key
+            d"primary key"
+        else
+            d"unique"
+        return error_new("duplicate value in " + kind + " column `" + column.name + "`")
+    definitions = List.new[QdbColumnDefinition]()
+    index = 0
+    while index < table.meta.columns.len()
+        current = table.meta.columns.get(index)
+        definitions.push(QdbColumnDefinition(current.name.clone(), current.tag))
+        index = index + 1
+    definitions.push(column.clone())
+    rows = List.new[List[Scalar]]()
+    row_index = 0
+    while row_index < table.row_count
+        row = List.new[Scalar]()
+        index = 0
+        while index < table.meta.columns.len()
+            row.push(table.columns.get(index).get(row_index).clone())
+            index = index + 1
+        row.push(default_value.clone())
+        rows.push(row)
+        row_index = row_index + 1
+    stage_root = data_dir + "/.qdb-sal-alter-" + uptime_ms().to_str()
+    stage_db = stage_root + "/db"
+    source_db = data_dir + "/db"
+    if Path.new(stage_root.clone()).mkdir() < 0
+        return error_new(d"cannot create ALTER TABLE staging directory")
+    copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+    if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return error_new(d"cannot copy database into ALTER TABLE staging")
+    match QdbStorageWriter.replace_schema_rows(&stage_root, table_name, &definitions, &rows)
+        WriterError(err) =>
+            QdbStorageWriter.remove_tree(&stage_root)
+            err
+        WriterOk(_) =>
+            new_options = List.new[QdbSchemaOption]()
+            new_options.push(option.clone())
+            schema_error = QdbSchemaCatalog.persist(&stage_root, table_name, &new_options)
+            if schema_error.message.len() > 0
+                QdbStorageWriter.remove_tree(&stage_root)
+                schema_error
+            elsif QdbDatabasePublish(data_dir.clone(), stage_root.clone()).publish() < 0
+                QdbStorageWriter.remove_tree(&stage_root)
+                error_new(d"cannot publish ALTER TABLE schema transaction")
+            else
+                error_new(d"")
+
+static QdbServer.alter_add_constraint(data_dir: &String, table_name: &String, constraint_name: &String, column_names: &String, kind: &String) -> Error ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => err
+        TableOk(table) =>
+            column_indexes = List.new[Int]()
+            start = 0
+            finished = false
+            while !finished
+                remaining_names = column_names.slice(start, column_names.len())
+                comma = remaining_names.index_of(&d",")
+                segment_end = if comma < 0
+                    column_names.len()
+                else
+                    start + comma
+                column_name = column_names.slice(start, segment_end)
+                column_index = sql_column_index(&table, &column_name)
+                if column_index < 0
+                    return error_new("column `" + column_name + "` does not exist")
+                duplicate_column = false
+                prior_member = 0
+                while prior_member < column_indexes.len()
+                    if *column_indexes.get(prior_member) == column_index
+                        duplicate_column = true
+                    prior_member = prior_member + 1
+                if duplicate_column
+                    return error_new(d"constraint column list contains a duplicate column")
+                column_indexes.push(column_index)
+                if comma < 0
+                    finished = true
+                else
+                    start = segment_end + 1
+            schema_load = QdbSchemaCatalog.load(data_dir, table_name, &table)
+            match schema_load
+                SchemaCatalogError(err) => err
+                SchemaCatalogOk(options) =>
+                    changed = List.new[QdbSchemaOption]()
+                    member = 0
+                    while member < column_indexes.len()
+                        column_index = *column_indexes.get(member)
+                        option = options.get(column_index).clone()
+                        if kind.eq(&d"primary key") != 0
+                            if option.primary_key
+                                return error_new("column `" + option.name + "` already has a PRIMARY KEY constraint")
+                            option.primary_key = true
+                            option.unique = true
+                            option.primary_key_name = constraint_name.clone()
+                        elsif kind.eq(&d"unique") != 0
+                            if option.unique_name.len() > 0
+                                return error_new("column `" + option.name + "` already has a UNIQUE constraint")
+                            option.unique = true
+                            option.unique_name = constraint_name.clone()
+                        options.set(column_index, option.clone())
+                        changed.push(option)
+                        member = member + 1
+                    rows = List.new[List[Scalar]]()
+                    row_index = 0
+                    while row_index < table.row_count
+                        row = List.new[Scalar]()
+                        current_column = 0
+                        while current_column < table.meta.columns.len()
+                            row.push(table.columns.get(current_column).get(row_index).clone())
+                            current_column = current_column + 1
+                        rows.push(row)
+                        row_index = row_index + 1
+                    duplicate_error = QdbServer.validate_added_constraint_group(&table, &column_indexes, &rows, kind)
+                    if duplicate_error.message.len() > 0
+                        return duplicate_error
+                    stage_root = data_dir + "/.qdb-sal-add-constraint-" + uptime_ms().to_str()
+                    stage_db = stage_root + "/db"
+                    source_db = data_dir + "/db"
+                    if Path.new(stage_root.clone()).mkdir() < 0
+                        return error_new(d"cannot create constraint staging directory")
+                    copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+                    if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+                        QdbStorageWriter.remove_tree(&stage_root)
+                        return error_new(d"cannot copy database into constraint staging")
+                    persist_error = QdbSchemaCatalog.persist(&stage_root, table_name, &changed)
+                    if persist_error.message.len() > 0
+                        QdbStorageWriter.remove_tree(&stage_root)
+                        persist_error
+                    elsif QdbDatabasePublish(data_dir.clone(), stage_root.clone()).publish() < 0
+                        QdbStorageWriter.remove_tree(&stage_root)
+                        error_new(d"cannot publish ALTER TABLE constraint transaction")
+                    else
+                        error_new(d"")
+
+static QdbServer.alter_add_foreign_key(data_dir: &String, table_name: &String, constraint_name: &String, column_names: &String, parent_table_name: &String, parent_column_names: &String, on_delete_cascade: Bool, on_update_cascade: Bool) -> Error ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => err
+        TableOk(table) =>
+            child_names = QdbServer.parse_csv_names(&column_names)
+            parent_names = QdbServer.parse_csv_names(&parent_column_names)
+            if child_names.len() == 0 || child_names.len() != parent_names.len()
+                return error_new(d"foreign-key column counts must match and be nonempty")
+            parent_result = if parent_table_name.eq(table_name) != 0
+                TableOk(table.clone())
+            else
+                open_table(data_dir, parent_table_name)
+            parent_error = match parent_result.clone()
+                TableError(err) => err
+                TableOk(_) => error_new(d"")
+            if parent_error.message.len() > 0
+                return parent_error
+            parent = match parent_result
+                TableError(_) => table.clone()
+                TableOk(value) => value
+            parent_options_result = QdbSchemaCatalog.load(data_dir, parent_table_name, &parent)
+            parent_options_error = match parent_options_result.clone()
+                SchemaCatalogError(err) => err
+                SchemaCatalogOk(_) => error_new(d"")
+            if parent_options_error.message.len() > 0
+                return parent_options_error
+            parent_options = match parent_options_result
+                SchemaCatalogError(_) => List.new[QdbSchemaOption]()
+                SchemaCatalogOk(value) => value
+            parent_key_name = d""
+            parent_members = 0
+            member = 0
+            parent_indexes = List.new[Int]()
+            child_indexes = List.new[Int]()
+            while member < child_names.len()
+                child_name = child_names.get(member)
+                parent_name = parent_names.get(member)
+                child_index = sql_column_index(&table, &child_name)
+                parent_index = sql_column_index(&parent, &parent_name)
+                if child_index < 0
+                    return error_new("column `" + child_name + "` does not exist")
+                if parent_index < 0
+                    return error_new("referenced column `" + parent_name + "` does not exist")
+                if table.meta.columns.get(child_index).tag != parent.meta.columns.get(parent_index).tag
+                    return error_new(d"foreign-key columns must have the same QuestDB type")
+                prior_member = 0
+                while prior_member < child_indexes.len()
+                    if *child_indexes.get(prior_member) == child_index || *parent_indexes.get(prior_member) == parent_index
+                        return error_new(d"foreign-key column list contains a duplicate column")
+                    prior_member = prior_member + 1
+                parent_option = parent_options.get(parent_index)
+                if !parent_option.primary_key && !(child_names.len() == 1 && parent_option.unique)
+                    return error_new(d"referenced columns must match a PRIMARY KEY or UNIQUE constraint")
+                if parent_key_name.len() == 0
+                    parent_key_name = parent_option.primary_key_name.clone()
+                elsif child_names.len() > 1 && parent_option.primary_key_name.eq(&parent_key_name) == 0
+                    return error_new(d"referenced columns must belong to the same PRIMARY KEY constraint")
+                child_indexes.push(child_index)
+                parent_indexes.push(parent_index)
+                member = member + 1
+            if child_names.len() > 1
+                member = 0
+                while member < parent_options.len()
+                    option = parent_options.get(member)
+                    if option.primary_key && option.primary_key_name.eq(&parent_key_name) != 0
+                        parent_members = parent_members + 1
+                    member = member + 1
+                if parent_members != parent_indexes.len()
+                    return error_new(d"FOREIGN KEY must reference every column of the composite PRIMARY KEY")
+            child_options_result = QdbSchemaCatalog.load(data_dir, table_name, &table)
+            child_options_error = match child_options_result.clone()
+                SchemaCatalogError(err) => err
+                SchemaCatalogOk(_) => error_new(d"")
+            if child_options_error.message.len() > 0
+                return child_options_error
+            child_options = match child_options_result
+                SchemaCatalogError(_) => List.new[QdbSchemaOption]()
+                SchemaCatalogOk(value) => value
+            member = 0
+            while member < child_indexes.len()
+                child_index = *child_indexes.get(member)
+                option = child_options.get(child_index).clone()
+                if option.reference_name.len() > 0
+                    return error_new("column `" + option.name + "` already has a FOREIGN KEY constraint")
+                parent_index = *parent_indexes.get(member)
+                option.reference = parent_table_name + "." + parent.meta.columns.get(parent_index).name
+                option.reference_name = constraint_name.clone()
+                option.on_delete_cascade = on_delete_cascade
+                option.on_update_cascade = on_update_cascade
+                child_options.set(child_index, option)
+                member = member + 1
+            rows = QdbServer.table_rows(&table)
+            foreign_error = QdbServer.validate_foreign_key_rows(data_dir, table_name, &table, &child_options, &rows)
+            if foreign_error.message.len() > 0
+                return foreign_error
+            stage_root = data_dir + "/.qdb-sal-add-foreign-key-" + uptime_ms().to_str()
+            stage_db = stage_root + "/db"
+            source_db = data_dir + "/db"
+            if Path.new(stage_root.clone()).mkdir() < 0
+                return error_new(d"cannot create foreign-key staging directory")
+            copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+            if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+                QdbStorageWriter.remove_tree(&stage_root)
+                return error_new(d"cannot copy database into foreign-key staging")
+            remove_error = QdbSchemaCatalog.remove_table(&stage_root, table_name)
+            if remove_error.message.len() > 0
+                QdbStorageWriter.remove_tree(&stage_root)
+                return remove_error
+            persist_error = QdbSchemaCatalog.persist(&stage_root, table_name, &child_options)
+            if persist_error.message.len() > 0
+                QdbStorageWriter.remove_tree(&stage_root)
+                return persist_error
+            if QdbDatabasePublish(data_dir.clone(), stage_root.clone()).publish() < 0
+                QdbStorageWriter.remove_tree(&stage_root)
+                error_new(d"cannot publish foreign-key transaction")
+            else
+                error_new(d"")
+
+static QdbServer.parse_csv_names(value: &String) -> List[String] ! alloc
+    names = List.new[String]()
+    start = 0
+    finished = false
+    valid = true
+    while start < value.len() && !finished && valid
+        remaining = value.slice(start, value.len())
+        comma = remaining.index_of(&d",")
+        end = if comma < 0
+            value.len()
+        else
+            start + comma
+        name = value.slice(start, end)
+        if name.len() == 0
+            valid = false
+        else
+            names.push(name)
+            if comma < 0
+                finished = true
+            else
+                start = end + 1
+    if !valid || !finished
+        List.new[String]()
+    else
+        names
+
+static QdbServer.table_rows(table: &Table) -> List[List[Scalar]] ! alloc
+    rows = List.new[List[Scalar]]()
+    row_index = 0
+    while row_index < table.row_count
+        row = List.new[Scalar]()
+        column_index = 0
+        while column_index < table.meta.columns.len()
+            row.push(table.columns.get(column_index).get(row_index).clone())
+            column_index = column_index + 1
+        rows.push(row)
+        row_index = row_index + 1
+    rows
+
+static QdbServer.ensure_column_not_referenced(data_dir: &String, table_name: &String, column_name: &String) -> Error ! io, alloc
+    catalog_path = data_dir + "/db/" + SCHEMA_CATALOG_TABLE
+    if Path.new(catalog_path).is_dir() == 0
+        return error_new(d"")
+    match open_table(data_dir, &SCHEMA_CATALOG_TABLE)
+        TableError(err) => err
+        TableOk(catalog) =>
+            reference_index = QdbSchemaCatalog.column_index(&catalog, &d"reference")
+            if reference_index < 0
+                return error_new(d"native schema catalog has an unsupported layout")
+            target = table_name + "." + column_name
+            row_index = 0
+            while row_index < catalog.row_count
+                value = catalog.columns.get(reference_index).get(row_index)
+                referenced = match value
+                    Text(reference) => reference.eq(&target) != 0
+                    _ => false
+                if referenced
+                    return error_new("cannot drop the last UNIQUE/PRIMARY KEY constraint on `" + target + "` while foreign keys reference it")
+                row_index = row_index + 1
+            error_new(d"")
+
+static QdbServer.ensure_table_not_referenced(data_dir: &String, table_name: &String) -> Error ! io, alloc
+    catalog_path = data_dir + "/db/" + SCHEMA_CATALOG_TABLE
+    if Path.new(catalog_path).is_dir() == 0
+        return error_new(d"")
+    match open_table(data_dir, &SCHEMA_CATALOG_TABLE)
+        TableError(err) => err
+        TableOk(catalog) =>
+            reference_index = QdbSchemaCatalog.column_index(&catalog, &d"reference")
+            if reference_index < 0
+                return error_new(d"native schema catalog has an unsupported layout")
+            target_prefix = table_name + "."
+            row_index = 0
+            while row_index < catalog.row_count
+                value = catalog.columns.get(reference_index).get(row_index)
+                referenced = match value
+                    Text(reference) => reference.len() > target_prefix.len() && reference.slice(0, target_prefix.len()).eq(&target_prefix) != 0
+                    _ => false
+                if referenced
+                    return error_new("cannot drop table `" + table_name + "` while foreign keys reference it")
+                row_index = row_index + 1
+            error_new(d"")
+
+static QdbServer.validate_foreign_key_targets(data_dir: &String, table_name: &String, columns: &List[QdbColumnDefinition], options: &List[QdbSchemaOption]) -> Error ! io, alloc
+    child_index = 0
+    while child_index < options.len()
+        reference = options.get(child_index).reference
+        if reference.len() > 0
+            dot = reference.index_of(&d".")
+            if dot <= 0 || dot >= reference.len() - 1
+                return error_new(d"invalid native foreign-key reference")
+            parent_name = reference.slice(0, dot)
+            parent_column_name = reference.slice(dot + 1, reference.len())
+            if parent_name.eq(table_name) != 0
+                parent_index = -1
+                index = 0
+                while index < columns.len() && parent_index < 0
+                    if columns.get(index).name.eq(&parent_column_name) != 0
+                        parent_index = index
+                    index = index + 1
+                if parent_index < 0
+                    return error_new("referenced column `" + parent_column_name + "` does not exist")
+                if columns.get(child_index).type_tag != columns.get(parent_index).type_tag
+                    return error_new(d"foreign-key columns must have the same QuestDB type")
+                parent_option = options.get(parent_index)
+                if !parent_option.primary_key && !parent_option.unique
+                    return error_new(d"referenced columns must match a PRIMARY KEY or UNIQUE constraint")
+            else
+                target_error = match open_table(data_dir, &parent_name)
+                    TableError(err) => err
+                    TableOk(parent) => QdbServer.validate_parent_foreign_key_target(data_dir, &parent_name, &parent, &parent_column_name, columns.get(child_index).type_tag)
+                if target_error.message.len() > 0
+                    return target_error
+            reference_name = options.get(child_index).reference_name
+            first_member = true
+            prior = 0
+            while prior < child_index
+                if options.get(prior).reference_name.eq(&reference_name) != 0
+                    first_member = false
+                prior = prior + 1
+            if first_member && reference_name.len() > 0
+                parent_options_result = if parent_name.eq(table_name) != 0
+                    SchemaCatalogOk(options.clone())
+                else
+                    match open_table(data_dir, &parent_name)
+                        TableError(err) => SchemaCatalogError(err)
+                        TableOk(parent) => QdbSchemaCatalog.load(data_dir, &parent_name, &parent)
+                parent_options_error = match parent_options_result.clone()
+                    SchemaCatalogError(err) => err
+                    SchemaCatalogOk(_) => error_new(d"")
+                if parent_options_error.message.len() > 0
+                    return parent_options_error
+                parent_options = match parent_options_result
+                    SchemaCatalogError(_) => List.new[QdbSchemaOption]()
+                    SchemaCatalogOk(value) => value
+                group_error = QdbServer.validate_composite_foreign_key_group(options, &parent_options, &reference_name, &parent_name)
+                if group_error.message.len() > 0
+                    return group_error
+        child_index = child_index + 1
+    error_new(d"")
+
+static QdbServer.validate_composite_foreign_key_group(options: &List[QdbSchemaOption], parent_options: &List[QdbSchemaOption], reference_name: &String, parent_name: &String) -> Error ! alloc
+    group_count = 0
+    count_index = 0
+    while count_index < options.len()
+        if options.get(count_index).reference_name.eq(reference_name) != 0
+            group_count = group_count + 1
+        count_index = count_index + 1
+    parent_key_name = d""
+    child_index = 0
+    while child_index < options.len()
+        option = options.get(child_index)
+        if option.reference_name.eq(reference_name) != 0
+            dot = option.reference.index_of(&d".")
+            if dot <= 0 || option.reference.slice(0, dot).eq(parent_name) == 0
+                return error_new(d"foreign-key constraint members must reference one table")
+            target_name = option.reference.slice(dot + 1, option.reference.len())
+            parent_index = -1
+            index = 0
+            while index < parent_options.len() && parent_index < 0
+                if parent_options.get(index).name.eq(&target_name) != 0
+                    parent_index = index
+                index = index + 1
+            if parent_index < 0
+                return error_new("referenced column `" + target_name + "` does not exist")
+            parent_option = parent_options.get(parent_index)
+            if parent_option.primary_key
+                if parent_key_name.len() == 0
+                    parent_key_name = parent_option.primary_key_name.clone()
+                elsif parent_option.primary_key_name.eq(&parent_key_name) == 0
+                    return error_new(d"referenced columns must belong to the same PRIMARY KEY constraint")
+            elsif group_count != 1 || !parent_option.unique
+                    return error_new(d"referenced columns must match a PRIMARY KEY or UNIQUE constraint")
+        child_index = child_index + 1
+    if group_count == 1 && parent_key_name.len() > 0
+        primary_key_members = 0
+        key_index = 0
+        while key_index < parent_options.len()
+            key_option = parent_options.get(key_index)
+            if key_option.primary_key && key_option.primary_key_name.eq(&parent_key_name) != 0
+                primary_key_members = primary_key_members + 1
+            key_index = key_index + 1
+        if primary_key_members > 1
+            return error_new(d"FOREIGN KEY must reference every column of the composite PRIMARY KEY")
+    if group_count > 1
+        parent_key_members = 0
+        index = 0
+        while index < parent_options.len()
+            option = parent_options.get(index)
+            if option.primary_key && option.primary_key_name.eq(&parent_key_name) != 0
+                parent_key_members = parent_key_members + 1
+            index = index + 1
+        if parent_key_members != group_count
+            return error_new(d"FOREIGN KEY must reference every column of the composite PRIMARY KEY")
+    error_new(d"")
+
+static QdbServer.validate_parent_foreign_key_target(data_dir: &String, parent_name: &String, parent: &Table, parent_column_name: &String, child_type: Int) -> Error ! io, alloc
+    parent_index = sql_column_index(parent, parent_column_name)
+    if parent_index < 0
+        return error_new("referenced column `" + parent_column_name + "` does not exist")
+    if child_type != parent.meta.columns.get(parent_index).tag
+        return error_new(d"foreign-key columns must have the same QuestDB type")
+    parent_options_result = QdbSchemaCatalog.load(data_dir, parent_name, parent)
+    match parent_options_result
+        SchemaCatalogError(err) => err
+        SchemaCatalogOk(parent_options) =>
+            parent_option = parent_options.get(parent_index)
+            if !parent_option.primary_key && !parent_option.unique
+                error_new(d"referenced columns must match a PRIMARY KEY or UNIQUE constraint")
+            else
+                error_new(d"")
+
+static QdbServer.validate_no_referenced_rows(data_dir: &String, table_name: &String, table: &Table, remaining_rows: &List[List[Scalar]]) -> Error ! io, alloc
+    catalog_path = data_dir + "/db/" + SCHEMA_CATALOG_TABLE
+    if Path.new(catalog_path).is_dir() == 0
+        return error_new(d"")
+    match open_table(data_dir, &SCHEMA_CATALOG_TABLE)
+        TableError(err) => err
+        TableOk(catalog) =>
+            table_index = QdbSchemaCatalog.column_index(&catalog, &d"table_name")
+            reference_index = QdbSchemaCatalog.column_index(&catalog, &d"reference")
+            if table_index < 0 || reference_index < 0
+                return error_new(d"native schema catalog has an unsupported layout")
+            target_prefix = table_name + "."
+            row_index = 0
+            while row_index < catalog.row_count
+                reference = catalog.columns.get(reference_index).get(row_index)
+                matches_parent = match reference
+                    Text(value) => value.len() > target_prefix.len() && value.slice(0, target_prefix.len()).eq(&target_prefix) != 0
+                    _ => false
+                if matches_parent
+                    child_table_name = match catalog.columns.get(table_index).get(row_index)
+                        Text(name) => name.clone()
+                        _ => d""
+                    if child_table_name.len() == 0
+                        return error_new(d"native schema catalog has invalid text data")
+                    child_result = if child_table_name.eq(table_name) != 0
+                        TableOk(table.clone())
+                    else
+                        open_table(data_dir, &child_table_name)
+                    child_error = match child_result.clone()
+                        TableError(err) => err
+                        TableOk(_) => error_new(d"")
+                    if child_error.message.len() > 0
+                        return child_error
+                    child_table = match child_result
+                        TableError(_) => table.clone()
+                        TableOk(value) => value
+                    child_options_result = QdbSchemaCatalog.load(data_dir, &child_table_name, &child_table)
+                    child_options_error = match child_options_result.clone()
+                        SchemaCatalogError(err) => err
+                        SchemaCatalogOk(_) => error_new(d"")
+                    if child_options_error.message.len() > 0
+                        return child_options_error
+                    child_options = match child_options_result
+                        SchemaCatalogError(_) => List.new[QdbSchemaOption]()
+                        SchemaCatalogOk(value) => value
+                    option_index = 0
+                    while option_index < child_options.len()
+                        option = child_options.get(option_index)
+                        option_matches = option.reference.len() > target_prefix.len() && option.reference.slice(0, target_prefix.len()).eq(&target_prefix) != 0
+                        if option_matches
+                            duplicate_group = false
+                            prior = 0
+                            while prior < option_index
+                                prior_option = child_options.get(prior)
+                                if prior_option.reference_name.eq(&option.reference_name) != 0
+                                    duplicate_group = true
+                                prior = prior + 1
+                            if !duplicate_group
+                                child_indexes = List.new[Int]()
+                                parent_indexes = List.new[Int]()
+                                scan = 0
+                                while scan < child_options.len()
+                                    member_option = child_options.get(scan)
+                                    member_matches = member_option.reference_name.eq(&option.reference_name) != 0 && member_option.reference.len() > target_prefix.len() && member_option.reference.slice(0, target_prefix.len()).eq(&target_prefix) != 0
+                                    if member_matches
+                                        parent_column_name = member_option.reference.slice(target_prefix.len(), member_option.reference.len())
+                                        parent_member_index = sql_column_index(table, &parent_column_name)
+                                        if parent_member_index < 0
+                                            return error_new(d"foreign-key target column does not exist")
+                                        child_indexes.push(scan)
+                                        parent_indexes.push(parent_member_index)
+                                    scan = scan + 1
+                                child_rows = if child_table_name.eq(table_name) != 0
+                                    remaining_rows.clone()
+                                else
+                                    QdbServer.table_rows(&child_table)
+                                old_index = 0
+                                while old_index < table.row_count
+                                    key_has_null = false
+                                    member = 0
+                                    while member < parent_indexes.len()
+                                        key_value = table.columns.get(*parent_indexes.get(member)).get(old_index)
+                                        if scalar_is_null(&key_value)
+                                            key_has_null = true
+                                        member = member + 1
+                                    still_exists = false
+                                    remain_index = 0
+                                    while remain_index < remaining_rows.len() && !still_exists
+                                        equal_tuple = true
+                                        member = 0
+                                        while member < parent_indexes.len() && equal_tuple
+                                            parent_member_index = *parent_indexes.get(member)
+                                            old_value = table.columns.get(parent_member_index).get(old_index)
+                                            remaining_value = remaining_rows.get(remain_index).get(parent_member_index)
+                                            if QdbSchemaCatalog.same_value(&old_value, &remaining_value) == 0
+                                                equal_tuple = false
+                                            member = member + 1
+                                        if equal_tuple
+                                            still_exists = true
+                                        remain_index = remain_index + 1
+                                    if !key_has_null && !still_exists
+                                        child_row = 0
+                                        while child_row < child_rows.len()
+                                            child_has_null = false
+                                            equal_tuple = true
+                                            member = 0
+                                            while member < child_indexes.len()
+                                                child_value = child_rows.get(child_row).get(*child_indexes.get(member))
+                                                parent_value = table.columns.get(*parent_indexes.get(member)).get(old_index)
+                                                if scalar_is_null(&child_value)
+                                                    child_has_null = true
+                                                elsif QdbSchemaCatalog.same_value(&child_value, &parent_value) == 0
+                                                    equal_tuple = false
+                                                member = member + 1
+                                            if !child_has_null && equal_tuple
+                                                return error_new("cannot delete `" + table_name + "` row referenced by `" + child_table_name + "`")
+                                            child_row = child_row + 1
+                                    old_index = old_index + 1
+                        option_index = option_index + 1
+                row_index = row_index + 1
+            error_new(d"")
+
+static QdbServer.validate_foreign_key_rows(data_dir: &String, table_name: &String, table: &Table, options: &List[QdbSchemaOption], rows: &List[List[Scalar]]) -> Error ! io, alloc
+    child_index = 0
+    while child_index < options.len()
+        reference = options.get(child_index).reference
+        if reference.len() > 0
+            dot = reference.index_of(&d".")
+            if dot <= 0 || dot >= reference.len() - 1
+                return error_new(d"invalid native foreign-key reference")
+            parent_name = reference.slice(0, dot)
+            reference_name = options.get(child_index).reference_name
+            duplicate_group = false
+            prior = 0
+            while prior < child_index
+                prior_option = options.get(prior)
+                if prior_option.reference.len() > 0 && prior_option.reference_name.eq(&reference_name) != 0
+                    duplicate_group = true
+                prior = prior + 1
+            if !duplicate_group
+                child_indexes = List.new[Int]()
+                parent_indexes = List.new[String]()
+                scan = 0
+                while scan < options.len()
+                    member_option = options.get(scan)
+                    if member_option.reference.len() > 0 && member_option.reference_name.eq(&reference_name) != 0
+                        member_dot = member_option.reference.index_of(&d".")
+                        if member_dot <= 0 || member_option.reference.slice(0, member_dot).eq(&parent_name) == 0
+                            return error_new(d"inconsistent native composite foreign key")
+                        parent_column_name = member_option.reference.slice(member_dot + 1, member_option.reference.len())
+                        child_indexes.push(scan)
+                        parent_indexes.push(parent_column_name)
+                    scan = scan + 1
+                parent_result = if parent_name.eq(table_name) != 0
+                    TableOk(table.clone())
+                else
+                    open_table(data_dir, &parent_name)
+                parent_error = match parent_result.clone()
+                    TableError(err) => err
+                    TableOk(_) => error_new(d"")
+                if parent_error.message.len() > 0
+                    return parent_error
+                parent = match parent_result
+                    TableError(_) => table.clone()
+                    TableOk(value) => value
+                resolved_parent_indexes = List.new[Int]()
+                member = 0
+                while member < parent_indexes.len()
+                    parent_column_name = parent_indexes.get(member)
+                    parent_index = sql_column_index(&parent, &parent_column_name)
+                    if parent_index < 0
+                        return error_new(d"foreign-key target column does not exist")
+                    if table.meta.columns.get(*child_indexes.get(member)).tag != parent.meta.columns.get(parent_index).tag
+                        return error_new(d"foreign-key columns must have the same QuestDB type")
+                    resolved_parent_indexes.push(parent_index)
+                    member = member + 1
+                parent_rows = if parent_name.eq(table_name) != 0
+                    rows.clone()
+                else
+                    QdbServer.table_rows(&parent)
+                row_index = 0
+                while row_index < rows.len()
+                    has_null = false
+                    member = 0
+                    while member < child_indexes.len()
+                        child_value = rows.get(row_index).get(*child_indexes.get(member))
+                        if scalar_is_null(&child_value)
+                            has_null = true
+                        member = member + 1
+                    if !has_null
+                        found = false
+                        parent_row = 0
+                        while parent_row < parent_rows.len() && !found
+                            equal_tuple = true
+                            member = 0
+                            while member < child_indexes.len() && equal_tuple
+                                child_value = rows.get(row_index).get(*child_indexes.get(member))
+                                target_value = parent_rows.get(parent_row).get(*resolved_parent_indexes.get(member))
+                                if QdbSchemaCatalog.same_value(&child_value, &target_value) == 0
+                                    equal_tuple = false
+                                member = member + 1
+                            if equal_tuple
+                                found = true
+                            parent_row = parent_row + 1
+                        if !found
+                            return error_new("insert or update on table \"" + table_name + "\" violates foreign key constraint \"" + reference_name + "\"")
+                    row_index = row_index + 1
+        child_index = child_index + 1
+    error_new(d"")
+
+static QdbServer.validate_added_constraint(table: &Table, column_index: Int, rows: &List[List[Scalar]], kind: &String) -> Error ! alloc
+    row_index = 0
+    while row_index < rows.len()
+        value = rows.get(row_index).get(column_index)
+        column = table.meta.columns.get(column_index)
+        if kind.eq(&d"primary key") !=  0 && scalar_is_null(&value)
+            return error_new("null value in column `" + column.name + "` violates not-null constraint")
+        if !scalar_is_null(&value)
+            prior = 0
+            while prior < row_index
+                prior_value = rows.get(prior).get(column_index)
+                if !scalar_is_null(&prior_value) && QdbSchemaCatalog.same_value(&value, &prior_value) != 0
+                    if kind.eq(&d"primary key") != 0
+                        return error_new(d"duplicate value violates primary key constraint")
+                    else
+                        return error_new(d"duplicate value violates unique constraint")
+                prior = prior + 1
+        row_index = row_index + 1
+    error_new(d"")
+
+static QdbServer.validate_added_constraint_group(table: &Table, column_indexes: &List[Int], rows: &List[List[Scalar]], kind: &String) -> Error ! alloc
+    if column_indexes.len() == 1
+        return QdbServer.validate_added_constraint(table, *column_indexes.get(0), rows, kind)
+    if kind.eq(&d"primary key") == 0
+        return error_new(d"composite UNIQUE constraints are not supported yet")
+    row_index = 0
+    while row_index < rows.len()
+        member = 0
+        while member < column_indexes.len()
+            value = rows.get(row_index).get(*column_indexes.get(member))
+            if scalar_is_null(&value)
+                return error_new("null value in column `" + table.meta.columns.get(*column_indexes.get(member)).name + "` violates not-null constraint")
+            member = member + 1
+        prior = 0
+        while prior < row_index
+            equal_tuple = true
+            member = 0
+            while member < column_indexes.len() && equal_tuple
+                column_index = *column_indexes.get(member)
+                left = rows.get(row_index).get(column_index)
+                right = rows.get(prior).get(column_index)
+                if QdbSchemaCatalog.same_value(&left, &right) == 0
+                    equal_tuple = false
+                member = member + 1
+            if equal_tuple
+                return error_new(d"duplicate value violates primary key constraint")
+            prior = prior + 1
+        row_index = row_index + 1
+    error_new(d"")
+
+static QdbServer.alter_drop_constraint(data_dir: &String, table_name: &String, constraint_name: &String, if_exists: Bool) -> Error ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => err
+        TableOk(table) =>
+            schema_load = QdbSchemaCatalog.load(data_dir, table_name, &table)
+            match schema_load
+                SchemaCatalogError(err) => err
+                SchemaCatalogOk(options) =>
+                    found_index = -1
+                    found_kind = d""
+                    index = 0
+                    while index < options.len() && found_index < 0
+                        option = options.get(index)
+                        if option.primary_key_name.eq(constraint_name) != 0
+                            found_index = index
+                            found_kind = d"primary key"
+                        elsif option.unique_name.eq(constraint_name) != 0
+                            found_index = index
+                            found_kind = d"unique"
+                        elsif option.reference_name.eq(constraint_name) != 0
+                            found_index = index
+                            found_kind = d"foreign key"
+                        index = index + 1
+                    if found_index < 0
+                        if if_exists
+                            return error_new(d"")
+                        return error_new("constraint `" + constraint_name + "` does not exist on table `" + table_name + "`")
+                    index = 0
+                    while index < options.len()
+                        option = options.get(index).clone()
+                        matches_constraint = if found_kind.eq(&d"primary key") != 0
+                            option.primary_key_name.eq(constraint_name) != 0
+                        elsif found_kind.eq(&d"unique") != 0
+                            option.unique_name.eq(constraint_name) != 0
+                        else
+                            option.reference_name.eq(constraint_name) != 0
+                        if matches_constraint
+                            if found_kind.eq(&d"primary key") != 0
+                                if option.unique_name.len() == 0
+                                    reference_error = QdbServer.ensure_column_not_referenced(data_dir, table_name, &table.meta.columns.get(index).name)
+                                    if reference_error.message.len() > 0
+                                        return reference_error
+                                option.primary_key = false
+                                option.primary_key_name = d""
+                                option.unique = if option.unique_name.len() > 0
+                                    true
+                                else
+                                    false
+                            elsif found_kind.eq(&d"unique") != 0
+                                if !option.primary_key
+                                    reference_error = QdbServer.ensure_column_not_referenced(data_dir, table_name, &table.meta.columns.get(index).name)
+                                    if reference_error.message.len() > 0
+                                        return reference_error
+                                option.unique_name = d""
+                                option.unique = option.primary_key
+                            else
+                                option.reference = d""
+                                option.reference_name = d""
+                                option.on_delete_cascade = false
+                                option.on_update_cascade = false
+                            options.set(index, option)
+                        index = index + 1
+                    stage_root = data_dir + "/.qdb-sal-drop-constraint-" + uptime_ms().to_str()
+                    stage_db = stage_root + "/db"
+                    source_db = data_dir + "/db"
+                    if Path.new(stage_root.clone()).mkdir() < 0
+                        return error_new(d"cannot create constraint staging directory")
+                    copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+                    if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+                        QdbStorageWriter.remove_tree(&stage_root)
+                        return error_new(d"cannot copy database into constraint staging")
+                    remove_error = QdbSchemaCatalog.remove_table(&stage_root, table_name)
+                    if remove_error.message.len() > 0
+                        QdbStorageWriter.remove_tree(&stage_root)
+                        return remove_error
+                    persist_error = QdbSchemaCatalog.persist(&stage_root, table_name, &options)
+                    if persist_error.message.len() > 0
+                        QdbStorageWriter.remove_tree(&stage_root)
+                        return persist_error
+                    if QdbDatabasePublish(data_dir.clone(), stage_root.clone()).publish() < 0
+                        QdbStorageWriter.remove_tree(&stage_root)
+                        error_new(d"cannot publish constraint removal transaction")
+                    else
+                        error_new(d"")
+
+static QdbServer.coerce_insert_value(value: &Scalar, tag: Int, column: &String) -> InsertCoerceResult ! alloc
+    if scalar_is_null(value)
+        return InsertCoerceValue(Null)
+    if tag == TAG_STRING
+        InsertCoerceValue(Text(scalar_to_string(value)))
+    elsif tag == TAG_BOOLEAN
+        match value
+            Boolean(_) => InsertCoerceValue(value.clone())
+            Text(text) =>
+                if sql_ascii_equal(&text, &d"true") || sql_ascii_equal(&text, &d"t")
+                    InsertCoerceValue(Boolean(true))
+                elsif sql_ascii_equal(&text, &d"false") || sql_ascii_equal(&text, &d"f")
+                    InsertCoerceValue(Boolean(false))
+                else
+                    InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+            _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+    elsif tag == TAG_SHORT
+        match value
+            Short(_) => InsertCoerceValue(value.clone())
+            IntValue(number) =>
+                if number < -32768 || number > 32767
+                    InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+                else
+                    InsertCoerceValue(Short(number))
+            Long(number) =>
+                if number < -32768 || number > 32767
+                    InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+                else
+                    InsertCoerceValue(Short(number))
+            Text(text) =>
+                parsed = QdbServer.parse_insert_integer(&text)
+                match parsed
+                    Present(number) =>
+                        if number < -32768 || number > 32767
+                            InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+                        else
+                            InsertCoerceValue(Short(number))
+                    Missing => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+            _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+    elsif tag == TAG_INT
+        match value
+            IntValue(_) => InsertCoerceValue(value.clone())
+            Long(number) =>
+                if number < -2147483648 || number > 2147483647
+                    InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+                else
+                    InsertCoerceValue(IntValue(number))
+            Text(text) =>
+                parsed = QdbServer.parse_insert_integer(&text)
+                match parsed
+                    Present(number) =>
+                        if number < -2147483648 || number > 2147483647
+                            InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+                        else
+                            InsertCoerceValue(IntValue(number))
+                    Missing => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+            _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+    elsif tag == TAG_LONG
+        match value
+            Long(_) => InsertCoerceValue(value.clone())
+            IntValue(number) => InsertCoerceValue(Long(number))
+            Text(text) =>
+                parsed = QdbServer.parse_insert_integer(&text)
+                match parsed
+                    Present(number) => InsertCoerceValue(Long(number))
+                    Missing => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+            _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+    elsif tag == TAG_DATE
+        match value
+            Date(_) => InsertCoerceValue(value.clone())
+            Text(text) =>
+                match parse_date_millis(&text)
+                    Present(number) => InsertCoerceValue(Date(number))
+                    Missing => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+            _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+    elsif tag == TAG_TIMESTAMP
+        match value
+            Timestamp(_) => InsertCoerceValue(value.clone())
+            Long(number) => InsertCoerceValue(Timestamp(number))
+            Text(text) =>
+                match parse_timestamp_micros(&text)
+                    Present(number) => InsertCoerceValue(Timestamp(number))
+                    Missing => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+            _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+    elsif tag == TAG_FLOAT
+        match value
+            Float32(_) => InsertCoerceValue(value.clone())
+            Double(number) => InsertCoerceValue(Float32(Float32Bits.from_f64(number).to_float()))
+            Long(number) => InsertCoerceValue(Float32(Float32Bits.from_f64(number.to_float()).to_float()))
+            Text(text) =>
+                match sql_parse_double_text(&text)
+                    FloatValue(number) => InsertCoerceValue(Float32(Float32Bits.from_f64(number).to_float()))
+                    _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+            _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+    elsif tag == TAG_DOUBLE
+        match value
+            Double(_) => InsertCoerceValue(value.clone())
+            Float32(number) => InsertCoerceValue(Double(number))
+            IntValue(number) => InsertCoerceValue(Double(number.to_float()))
+            Long(number) => InsertCoerceValue(Double(number.to_float()))
+            Text(text) =>
+                match sql_parse_double_text(&text)
+                    FloatValue(number) => InsertCoerceValue(Double(number))
+                    _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+            _ => InsertCoerceError(error_new("invalid value for column `" + column + "`"))
+    else
+        InsertCoerceError(error_new("unsupported INSERT type for `" + column + "`"))
+
+static QdbServer.parse_insert_integer(text: &String) -> OptionalInt
+    if text.len() == 0
+        return Missing
+    negative = text.char(0) == 45
+    start = if negative || text.char(0) == 43
+        1
+    else
+        0
+    if start >= text.len()
+        return Missing
+    limit = if negative
+        -9223372036854775807 - 1
+    else
+        -9223372036854775807
+    multiply_limit = limit / 10
+    result = 0
+    index = start
+    valid = true
+    while index < text.len() && valid
+        digit = text.char(index) - 48
+        if digit < 0 || digit > 9 || result < multiply_limit
+            valid = false
+        else
+            result = result * 10
+            if result < limit + digit
+                valid = false
+            else
+                result = result - digit
+        index = index + 1
+    if !valid
+        Missing
+    elsif negative
+        Present(result)
+    else
+        Present(0 - result)
+
+static QdbServer.query_error_json(query: &String, message: &String, position: Int, has_position: Bool) -> String ! alloc
+    reported_position = position
+    has_reported_position = has_position
+    invalid_column_prefix = d"Invalid column: "
+    if !has_reported_position && message.index_of(&invalid_column_prefix) == 0
+        column_name = message.slice(invalid_column_prefix.len(), message.len())
+        found_position = query.index_of(&column_name)
+        if found_position >= 0
+            reported_position = found_position
+            has_reported_position = true
+    position_text = if has_reported_position
+        reported_position.to_str()
+    else
+        d"null"
+    "{\"query\":" + SqlQuery.json_quote(query) + ",\"error\":" + SqlQuery.json_quote(message) + ",\"position\":" + position_text + "}"
+
+static QdbServer.query_parameter(path: &String) -> String ! alloc
+    question = path.index_of(d"?")
+    if question < 0
+        return d""
+    pair_start = question + 1
+    while pair_start < path.len()
+        pair_end = path.index_from(d"&", pair_start)
+        if pair_end < 0
+            pair_end = path.len()
+        equals = path.index_from(d"=", pair_start)
+        if equals >= pair_start && equals < pair_end
+            encoded_key = path.slice(pair_start, equals)
+            key = QdbServer.decode_query(&encoded_key)
+            if key.eq(&d"query") != 0
+                encoded = path.slice(equals + 1, pair_end)
+                return QdbServer.decode_query(&encoded)
+        pair_start = pair_end + 1
+    d""
+
+static QdbServer.read_request(fd: Int) -> String ! io, alloc
+    raw = d""
+    reading = true
+    while reading && raw.len() < 1048576
+        header_end = raw.index_of(d"\r\n\r\n")
+        required = -1
+        if header_end >= 0
+            content_length = QdbServer.content_length(&raw.slice(0, header_end))
+            if content_length < 0 || content_length > 1048576
+                return raw
+            required = header_end + 4 + content_length
+            if raw.len() >= required
+                reading = false
+        if reading
+            chunk = Bytes.new(4096)
+            count = Fd.new(fd).read_timeout(chunk.ptr(), 4096, 15000)
+            if count <= 0
+                reading = false
+            else
+                raw = raw + Bytes.view_mem(chunk.ptr(), count).to_str()
+    raw
+
+static QdbServer.content_length(headers: &String) -> Int ! alloc
+    position = headers.index_of(d"\r\n")
+    if position < 0
+        return -1
+    position = position + 2
+    content_length = -1
+    valid = true
+    while position < headers.len() && valid
+        line_end = headers.index_from(d"\r\n", position)
+        if line_end < 0
+            line_end = headers.len()
+        colon = headers.index_from(d":", position)
+        if colon < 0 || colon >= line_end
+            valid = false
+        else
+            name = headers.slice(position, colon)
+            if QdbServer.ascii_header_name_eq(&name, &d"content-length")
+                if content_length >= 0
+                    valid = false
+                else
+                    value_start = colon + 1
+                    while value_start < line_end && (headers.char(value_start) == 32 || headers.char(value_start) == 9)
+                        value_start = value_start + 1
+                    value = 0
+                    digits = 0
+                    while value_start < line_end && headers.char(value_start) >= 48 && headers.char(value_start) <= 57
+                        if value > 104857
+                            return -1
+                        value = value * 10 + headers.char(value_start) - 48
+                        digits = digits + 1
+                        value_start = value_start + 1
+                    while value_start < line_end && (headers.char(value_start) == 32 || headers.char(value_start) == 9)
+                        value_start = value_start + 1
+                    if digits == 0 || value_start != line_end
+                        valid = false
+                    else
+                        content_length = value
+            elsif QdbServer.ascii_header_name_eq(&name, &d"transfer-encoding")
+                valid = false
+            position = line_end + 2
+    if valid
+        if content_length < 0
+            0
+        else
+            content_length
+    else
+        -1
+
+static QdbServer.ascii_header_name_eq(value: &String, expected: &String) -> Bool
+    if value.len() != expected.len()
+        false
+    else
+        index = 0
+        while index < value.len()
+            c = value.char(index)
+            if c >= 65 && c <= 90
+                c = c + 32
+            if c != expected.char(index)
+                return false
+            index = index + 1
+        true
+
+static QdbServer.decode_query(path: &String) -> String ! alloc
+    bytes = Bytes.new(path.len())
+    input = 0
+    output = 0
+    valid = true
+    while input < path.len() && valid
+        c = path.char(input)
+        if c == 43
+            bytes.set_u8(output, 32)
+            input = input + 1
+            output = output + 1
+        elsif c == 37
+            if input + 2 >= path.len()
+                valid = false
+            else
+                high = QdbServer.hex_value(path.char(input + 1))
+                low = QdbServer.hex_value(path.char(input + 2))
+                if high < 0 || low < 0
+                    valid = false
+                else
+                    bytes.set_u8(output, high * 16 + low)
+                    input = input + 3
+                    output = output + 1
+        else
+            bytes.set_u8(output, c)
+            input = input + 1
+            output = output + 1
+    if valid && output > 0
+        Bytes.view_mem(bytes.ptr(), output).to_str()
+    else
+        d""
+
+static QdbServer.hex_value(value: Int) -> Int
+    if value >= 48 && value <= 57
+        value - 48
+    elsif value >= 65 && value <= 70
+        value - 55
+    elsif value >= 97 && value <= 102
+        value - 87
+    else
+        -1
+
+static QdbServer.respond_plain_error(fd: Int, message: &String) -> Unit ! io, alloc
+    body = message + "\n"
+    QdbServer.respond(fd, &d"400 Bad Request", &d"text/plain; charset=utf-8", &body)
+
+static QdbServer.respond(fd: Int, status: &String, content_type: &String, body: &String) -> Unit ! io, alloc
+    response = "HTTP/1.1 " + status + "\r\nContent-Type: " + content_type + "\r\nContent-Length: " + body.len().to_str() + "\r\nConnection: close\r\n\r\n" + body
+    bytes = Bytes.new(response.len())
+    bytes.write_str(0, &response)
+    written = 0
+    while written < response.len()
+        count = Fd.new(fd).write(bytes.ptr() + written, response.len() - written)
+        if count <= 0
+            written = response.len()
+        else
+            written = written + count
+
+fn qdb_server_worker(data_dir: &String, clients: &Channel[Int], database_gate: &Mutex[Bool]) -> Int ! io, alloc
+    server = QdbServer.new(data_dir.clone(), 0)
+    serving = true
+    while serving
+        client = clients.recv()
+        match &client
+            Some(fd) =>
+                request = QdbServer.read_request(fd)
+                database_state = database_gate.enter()
+                *database_state = true
+                server.handle_request(fd, &request)
+                *database_state = false
+                database_gate.leave()
+                Fd.new(fd).close()
+            None =>
+                serving = false
+                0
+    0
+

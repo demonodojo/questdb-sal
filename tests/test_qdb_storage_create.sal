@@ -1,0 +1,150 @@
+import "../src/qdb_types.sal"
+import "../src/qdb_storage_meta.sal"
+import "../src/qdb_storage_txn.sal"
+import "../src/qdb_column_definition.sal"
+import "../src/qdb_storage_create.sal"
+import "../src/qdb_storage_table.sal"
+import "../src/qdb_sql_create.sal"
+import "io/fs.sal"
+import "io/time.sal"
+import "io/io.sal"
+
+fn main() -> Int ! io, alloc
+    columns = List.new[QdbColumnDefinition]()
+    columns.push(QdbColumnDefinition(d"id", TAG_LONG))
+    columns.push(QdbColumnDefinition(d"title", TAG_STRING))
+    columns.push(QdbColumnDefinition(d"created_at", TAG_TIMESTAMP))
+    if !QdbStorageCreate.valid_columns(&columns)
+        return 1
+
+    match QdbStorageCreate.metadata(7, &columns)
+        CreateBytesErr(_) => 2
+        CreateBytesOk(meta_bytes) =>
+            if meta_bytes.len() != 4096
+                return 3
+            if meta_bytes.get_u32(20) != 500000
+                return 4
+            if meta_bytes.get_i64(24) != 600000000
+                return 5
+            if meta_bytes.get_i64(32) != 0
+                return 6
+            if meta_bytes.get_u8(40) != 0
+                return 7
+            if meta_bytes.get_u32(128) != TAG_LONG || meta_bytes.get_u32(160) != TAG_STRING || meta_bytes.get_u32(192) != TAG_TIMESTAMP
+                return 8
+            match parse_meta(&meta_bytes)
+                MetaErr(_) => 9
+                MetaOk(meta) =>
+                    if meta.column_count != 3 || meta.table_id != 7 || meta.partition_by != PARTITION_BY_NONE || meta.timestamp_index != -1
+                        return 10
+                    if meta.wal_enabled || meta.version != METADATA_VERSION_10_1_0
+                        return 11
+                    if meta.columns.get(0).name.eq(&d"id") == 0 || meta.columns.get(2).name.eq(&d"created_at") == 0
+                        return 12
+                    0
+
+    txn_bytes = QdbStorageCreate.transaction()
+    if txn_bytes.len() != 4096 || txn_bytes.get_i64(0) != 0
+        return 13
+    if txn_bytes.get_u32(8) != 64 || txn_bytes.get_u32(32) != 200
+        return 14
+    match parse_txn(&txn_bytes)
+        TxnErr(_) => 15
+        TxnOk(txn) =>
+            if txn.txn != 0 || txn.transient_row_count != 0 || txn.fixed_row_count != 0
+                return 16
+            if txn.min_timestamp != 9223372036854775807 || txn.max_timestamp != LONG_NULL
+                return 17
+            if txn.symbol_counts.len() != 0 || txn.partitions.len() != 0
+                return 18
+            0
+
+    duplicate_columns = List.new[QdbColumnDefinition]()
+    duplicate_columns.push(QdbColumnDefinition(d"id", TAG_LONG))
+    duplicate_columns.push(QdbColumnDefinition(d"id", TAG_INT))
+    if QdbStorageCreate.valid_columns(&duplicate_columns)
+        return 19
+
+    create_parse = match QdbSqlCreate.parse(&d"CREATE TABLE Posts (ID bigint PRIMARY KEY, title varchar(80), created_at timestamp)")
+        SqlCreateNotCreate => 25
+        SqlCreateError(_) => 26
+        SqlCreateParsed(name, parsed_columns, parsed_options) =>
+            if name.eq(&d"posts") == 0 || parsed_columns.len() != 3 || !QdbStorageCreate.valid_columns(&parsed_columns) || parsed_columns.get(0).type_tag != TAG_LONG || parsed_columns.get(1).type_tag != TAG_STRING
+                27
+            elsif parsed_options.len() != 3 || !parsed_options.get(0).primary_key || !parsed_options.get(0).not_null || !parsed_options.get(0).unique || parsed_options.get(1).not_null || parsed_options.get(2).default_expr.len() != 0
+                34
+            else
+                0
+    if create_parse != 0
+        return create_parse
+    invalid_create = match QdbSqlCreate.parse(&d"CREATE TABLE broken (x unknown)")
+        SqlCreateError(_) => 0
+        _ => 28
+    if invalid_create != 0
+        return invalid_create
+    seawater_schema = match QdbSqlCreate.parse(&d"CREATE TABLE posts (id bigserial PRIMARY KEY, title text NOT NULL, body text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now())")
+        SqlCreateParsed(name, parsed_columns, parsed_options) =>
+            if parsed_columns.len() != 4 || !parsed_options.get(0).primary_key || !parsed_options.get(1).not_null || parsed_options.get(2).default_expr.eq(&d"''") == 0 || parsed_options.get(3).default_expr.eq(&d"now()") == 0
+                35
+            else
+                0
+        _ => 36
+    if seawater_schema != 0
+        return seawater_schema
+    inline_reference = match QdbSqlCreate.parse(&d"CREATE TABLE child_inline (id bigint PRIMARY KEY, parent_id bigint NOT NULL REFERENCES parent_inline(id) ON DELETE CASCADE ON UPDATE CASCADE)")
+        SqlCreateParsed(name, parsed_columns, parsed_options) =>
+            if name.eq(&d"child_inline") == 0 || parsed_columns.len() != 2
+                37
+            elsif parsed_options.get(1).reference.eq(&d"parent_inline.id") == 0 || parsed_options.get(1).reference_name.eq(&d"child_inline_parent_id_fkey") == 0 || !parsed_options.get(1).not_null || !parsed_options.get(1).on_delete_cascade || !parsed_options.get(1).on_update_cascade
+                38
+            else
+                0
+        _ => 39
+    if inline_reference != 0
+        return inline_reference
+    inline_update_only = match QdbSqlCreate.parse(&d"CREATE TABLE child_inline_update (parent_id bigint REFERENCES parent_inline(id) ON UPDATE CASCADE)")
+        SqlCreateParsed(_, _, parsed_options) => parsed_options.len() == 1 && !parsed_options.get(0).on_delete_cascade && parsed_options.get(0).on_update_cascade
+        _ => false
+    if !inline_update_only
+        return 41
+    inline_composite_reference = QdbSqlCreate.parse(&d"CREATE TABLE child_inline_bad (parent_id bigint REFERENCES parent_inline(id, tenant_id))")
+    inline_composite_rejected = match inline_composite_reference
+        SqlCreateError(_) => true
+        _ => false
+    if !inline_composite_rejected
+        return 40
+    non_create = match QdbSqlCreate.parse(&d"SELECT id FROM posts")
+        SqlCreateNotCreate => 0
+        _ => 29
+    if non_create != 0
+        return non_create
+
+    data_dir = "/tmp/questdb-sal-create-test-" + uptime_ms().to_str()
+    if Path.new(data_dir).mkdir() < 0
+        return 20
+    match QdbStorageCreate.create(&data_dir, &d"posts", &columns)
+        ErrorResultErr(_) => 21
+        ErrorResultOk(_) =>
+            match open_table(&data_dir, &d"posts")
+                TableError(_) => 22
+                TableOk(table) =>
+                    if table.row_count != 0 || table.meta.table_id != 0 || table.meta.columns.len() != 3
+                        return 23
+                    match QdbStorageCreate.create(&data_dir, &d"posts", &columns)
+                        ErrorResultErr(_) => 0
+                        ErrorResultOk(_) => 24
+    second_table = match QdbStorageCreate.create(&data_dir, &d"events", &columns)
+        ErrorResultErr(_) => 30
+        ErrorResultOk(_) =>
+            match open_table(&data_dir, &d"events")
+                TableError(err) =>
+                    Fd.new(2).write_str(&err.message)
+                    31
+                TableOk(table) =>
+                    if table.meta.table_id != 1
+                        32
+                    else
+                        0
+    if second_table != 0
+        return second_table
+    0

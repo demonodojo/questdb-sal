@@ -1,24 +1,52 @@
 import "io/io.sal"
 import "qdb_sql_query.sal"
+import "qdb_server.sal"
+import "qdb_pgwire.sal"
 
 fn main() -> Int ! io, alloc
-    data_dir = argv(1)
-    sql = argv(2)
-    if data_dir.len() == 0 || sql.len() == 0
-        _written = Fd.new(2).write_str(&d"usage: questdb-sal <data-dir> \"<SELECT ...>\"\n")
-        2
+    command = argv(1)
+    if command.eq(&d"pg-server") != 0
+        data_dir = argv(2)
+        port_text = argv(3)
+        port = if port_text.len() == 0
+            8812
+        else
+            QdbPgwire.parse_port(&port_text)
+        if data_dir.len() == 0 || port <= 0 || port > 65535
+            _written = Fd.new(2).write_str(&d"usage: questdb-sal pg-server <data-dir> [port]\n")
+            2
+        else
+            QdbPgwire.new(data_dir, port).run()
+    elsif command.eq(&d"server") != 0
+        data_dir = argv(2)
+        port_text = argv(3)
+        port = if port_text.len() == 0
+            9000
+        else
+            QdbServer.parse_port(&port_text)
+        if data_dir.len() == 0 || port <= 0 || port > 65535
+            _written = Fd.new(2).write_str(&d"usage: questdb-sal server <data-dir> [port]\n")
+            2
+        else
+            QdbServer.new(data_dir, port).run()
     else
-        match SqlQuery.parse(&sql)
-            SqlQueryParseError(err) =>
-                _written = Fd.new(2).write_str(&err.message)
-                _newline = Fd.new(2).write_str(&d"\n")
-                1
-            SqlQueryParsed(query) =>
-                match query.run(&data_dir)
-                    SqlQueryRunError(err) =>
-                        _written = Fd.new(2).write_str(&err.message)
-                        _newline = Fd.new(2).write_str(&d"\n")
-                        1
-                    SqlQueryOutput(output) =>
-                        _written = Fd.new(1).write_str(&output)
-                        0
+        data_dir = command
+        sql = argv(2)
+        if data_dir.len() == 0 || sql.len() == 0
+            _written = Fd.new(2).write_str(&d"usage: questdb-sal <data-dir> \"<SELECT ...>\"\n       questdb-sal server <data-dir> [port]\n")
+            2
+        else
+            match SqlQuery.parse(&sql)
+                SqlQueryParseError(err) =>
+                    _written = Fd.new(2).write_str(&err.message)
+                    _newline = Fd.new(2).write_str(&d"\n")
+                    1
+                SqlQueryParsed(query) =>
+                    match query.run(&data_dir)
+                        SqlQueryRunError(err) =>
+                            _written = Fd.new(2).write_str(&err.message)
+                            _newline = Fd.new(2).write_str(&d"\n")
+                            1
+                        SqlQueryOutput(output) =>
+                            _written = Fd.new(1).write_str(&output)
+                            0

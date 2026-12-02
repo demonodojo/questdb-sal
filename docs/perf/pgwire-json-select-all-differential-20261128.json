@@ -1,0 +1,51 @@
+{
+  "sql": "SELECT coalesce(jsonb_agg(t), '[]'::jsonb)::text FROM (SELECT * FROM \"posts\" ORDER BY \"id\" DESC) t",
+  "parameters": [],
+  "setup_sql": [
+    "CREATE TABLE posts (id BIGINT, title TEXT, body TEXT, created_at TIMESTAMP)",
+    "INSERT INTO posts (id, title, body, created_at) VALUES (1, 'O''Reilly cafe', 'from Seawater', '2026-01-01T00:00:00Z')",
+    "INSERT INTO posts (id, title, body, created_at) VALUES (2, 'second', 'body', '2026-01-02T00:00:00Z')"
+  ],
+  "data_dir": "/home/jmdiez/Trabajo/demonodojo/questdb-sal/tests/fixtures/h1",
+  "sal_commit": "worktree",
+  "rust_commit": "19b5bae5a8f28e449bac880c99dd28ac51050553",
+  "fixture_manifest_sha256": "f9ef0155d91ebc3e64c04923cebc9e7b7caa1e86886b5415742a8d7249d01d2b",
+  "protocol": "PostgreSQL v3 simple-query; SQL response packets through ReadyForQuery",
+  "exact_packet_match": true,
+  "sal_packets": [
+    {
+      "kind": "T",
+      "body_hex": "0001746f5f6a736f6e620000000000000000000019ffffffffffff0000"
+    },
+    {
+      "kind": "D",
+      "body_hex": "0001000000b75b7b226964223a322c227469746c65223a227365636f6e64222c22626f6479223a22626f6479222c22637265617465645f6174223a22323032362d30312d30325430303a30303a30302e3030303030305a227d2c7b226964223a312c227469746c65223a224f275265696c6c792063616665222c22626f6479223a2266726f6d205365617761746572222c22637265617465645f6174223a22323032362d30312d30315430303a30303a30302e3030303030305a227d5d"
+    },
+    {
+      "kind": "C",
+      "body_hex": "53454c454354203100"
+    },
+    {
+      "kind": "Z",
+      "body_hex": "49"
+    }
+  ],
+  "rust_packets": [
+    {
+      "kind": "T",
+      "body_hex": "0001746f5f6a736f6e620000000000000000000019ffffffffffff0000"
+    },
+    {
+      "kind": "D",
+      "body_hex": "0001000000b75b7b226964223a322c227469746c65223a227365636f6e64222c22626f6479223a22626f6479222c22637265617465645f6174223a22323032362d30312d30325430303a30303a30302e3030303030305a227d2c7b226964223a312c227469746c65223a224f275265696c6c792063616665222c22626f6479223a2266726f6d205365617761746572222c22637265617465645f6174223a22323032362d30312d30315430303a30303a30302e3030303030305a227d5d"
+    },
+    {
+      "kind": "C",
+      "body_hex": "53454c454354203100"
+    },
+    {
+      "kind": "Z",
+      "body_hex": "49"
+    }
+  ]
+}

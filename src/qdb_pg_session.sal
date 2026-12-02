@@ -1,0 +1,29 @@
+struct QdbPgSession
+    transaction_root: String
+    active: Bool
+    failed: Bool
+
+init QdbPgSession(transaction_root: String, active: Bool, failed: Bool)
+    QdbPgSession(transaction_root, active, failed)
+
+method QdbPgSession.status(&self) -> Int
+    if !self.active
+        73
+    elsif self.failed
+        69
+    else
+        84
+
+method QdbPgSession.begin(&mut self, transaction_root: String) -> Unit
+    self.transaction_root = transaction_root
+    self.active = true
+    self.failed = false
+
+method QdbPgSession.fail(&mut self) -> Unit
+    if self.active
+        self.failed = true
+
+method QdbPgSession.clear(&mut self) -> Unit ! alloc
+    self.transaction_root = d""
+    self.active = false
+    self.failed = false

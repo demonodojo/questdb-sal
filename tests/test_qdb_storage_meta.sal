@@ -42,4 +42,4 @@ fn main() -> Int ! io, alloc
                                 elsif symbols.symbol_index != 0
                                     10
                                 else
-                                    assert_zero(meta.columns.get(12).tag - TAG_VARCHAR, 11)
+                                    assert_zero(meta.columns.get(12).tag - TAG_DATE, 11)

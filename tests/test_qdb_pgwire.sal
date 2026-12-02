@@ -1,0 +1,193 @@
+import "../src/qdb_pgwire.sal"
+import "../src/qdb_pg_session.sal"
+
+fn main() -> Int ! io, alloc
+    session = QdbPgSession(d"", false, false)
+    if session.status() != 73
+        return 28
+    session.begin(d"/tmp/transaction")
+    if session.status() != 84
+        return 29
+    session.fail()
+    if session.status() != 69
+        return 30
+    session.clear()
+    if session.status() != 73
+        return 31
+    if QdbPgwire.parse_port(&d"8812") != 8812
+        return 1
+    if QdbPgwire.parse_port(&d"65535") != 65535
+        return 2
+    if QdbPgwire.parse_port(&d"65536") != 0
+        return 3
+    if QdbPgwire.parse_port(&d"0") != 0
+        return 4
+    if QdbPgwire.parse_port(&d"88x2") != 0
+        return 5
+    bytes = Bytes.new(4)
+    QdbPgwire.set_i32(&mut bytes, 0, 196608)
+    if QdbPgwire.get_i32(&bytes, 0) != 196608
+        return 6
+    short = Bytes.new(2)
+    short.set_u8(0, 255)
+    short.set_u8(1, 254)
+    if QdbPgwire.get_i16(&short, 0) != -2
+        return 7
+    if QdbPgwire.pg_oid(TAG_BOOLEAN) != 16 || QdbPgwire.pg_type_size(TAG_BOOLEAN) != 1
+        return 8
+    if QdbPgwire.pg_oid(TAG_SHORT) != 21 || QdbPgwire.pg_type_size(TAG_SHORT) != 2
+        return 9
+    if QdbPgwire.pg_oid(TAG_INT) != 23 || QdbPgwire.pg_type_size(TAG_INT) != 4
+        return 10
+    if QdbPgwire.pg_oid(TAG_LONG) != 20 || QdbPgwire.pg_type_size(TAG_LONG) != 8
+        return 11
+    if QdbPgwire.pg_oid(TAG_TIMESTAMP) != 1114 || QdbPgwire.pg_type_size(TAG_TIMESTAMP) != 8
+        return 12
+    if QdbPgwire.pg_oid(TAG_VARCHAR) != 25 || QdbPgwire.pg_type_size(TAG_VARCHAR) != -1
+        return 13
+    sql = d"SELECT * FROM sensors"
+    parse_body = Bytes.new(sql.len() + 4)
+    parse_body.set_u8(0, 0)
+    parse_body.write_str(1, &sql)
+    parse_body.set_u8(sql.len() + 1, 0)
+    QdbPgwire.set_i16(&mut parse_body, sql.len() + 2, 0)
+    if QdbPgwire.parse_statement(&parse_body).eq(&sql) == 0
+        return 14
+    bind_body = Bytes.new(8)
+    if QdbPgwire.bind_statement(&bind_body, &sql).eq(&sql) == 0
+        return 15
+    parameter_sql = d"SELECT '$1', $1"
+    parameter_body = Bytes.new(20)
+    QdbPgwire.set_i16(&mut parameter_body, 2, 0)
+    QdbPgwire.set_i16(&mut parameter_body, 4, 1)
+    QdbPgwire.set_i32(&mut parameter_body, 6, 8)
+    parameter_body.write_str(10, &d"O'Reilly")
+    QdbPgwire.set_i16(&mut parameter_body, 18, 0)
+    bound = QdbPgwire.bind_statement(&parameter_body, &parameter_sql)
+    if bound.eq(&d"SELECT '$1', 'O''Reilly'") == 0
+        return 16
+    missing_parameter = QdbPgwire.bind_statement(&Bytes.new(8), &d"SELECT $1")
+    if missing_parameter.len() != 0
+        return 17
+    seawater_page = QdbPgwire.normalize_limit_offset(&d"SELECT t.* FROM posts t ORDER BY t.id LIMIT 1 OFFSET 1")
+    if seawater_page.eq(&d"SELECT t.* FROM posts t ORDER BY t.id LIMIT 1, 2") == 0
+        return 80
+    seawater_page_zero = QdbPgwire.normalize_limit_offset(&d"SELECT * FROM posts LIMIT 3 OFFSET 0;")
+    if seawater_page_zero.eq(&d"SELECT * FROM posts LIMIT 0, 3;") == 0
+        return 81
+    offset_literal = d"SELECT 'LIMIT 1 OFFSET 2' FROM posts"
+    if QdbPgwire.normalize_limit_offset(&offset_literal).eq(&offset_literal) == 0
+        return 82
+    offset_overflow = d"SELECT * FROM posts LIMIT 1 OFFSET 9223372036854775807"
+    if QdbPgwire.normalize_limit_offset(&offset_overflow).eq(&offset_overflow) == 0
+        return 83
+    overflow_parse = match SqlQuery.parse(&offset_overflow)
+        SqlQueryParseError(_) => true
+        SqlQueryParsed(_) => false
+    if !overflow_parse
+        return 86
+    offset_malformed = d"SELECT * FROM posts LIMIT x OFFSET 1"
+    if QdbPgwire.normalize_limit_offset(&offset_malformed).eq(&offset_malformed) == 0
+        return 84
+    malformed_parse = match SqlQuery.parse(&offset_malformed)
+        SqlQueryParseError(_) => true
+        SqlQueryParsed(_) => false
+    if !malformed_parse
+        return 87
+    scalar_sql = QdbPgwire.scalar_filter_source(&d"SELECT 1 FROM sensors WHERE tag = 'v1'")
+    if scalar_sql.eq(&d"SELECT tag FROM sensors WHERE tag = 'v1'") == 0
+        return 18
+    scalar_parsed = match SqlQuery.parse(&scalar_sql)
+        SqlQueryParseError(_) => false
+        SqlQueryParsed(query) => !query.select_all && query.has_filter
+    if !scalar_parsed
+        return 19
+    quoted_literal = d"'O''Reilly'"
+    literal_position = 0
+    literal_ok = match parse_sql_literal(&quoted_literal, &mut literal_position)
+        SqlLiteralError(_) => false
+        SqlLiteralValue(value) => scalar_to_string(&value).eq(&d"O'Reilly") != 0 && literal_position == quoted_literal.len()
+    if !literal_ok
+        return 20
+    statements = QdbPgwire.split_statements(&d"BEGIN; INSERT INTO t (v) VALUES ('a;b'); INSERT INTO t (v) VALUES ('O'';R'); COMMIT")
+    if statements.len() != 4 || !QdbPgwire.equals_keyword(&statements.get(0), &d"begin") || !QdbPgwire.equals_keyword(&statements.get(3), &d"commit")
+        return 21
+    if statements.get(1).eq(&d"INSERT INTO t (v) VALUES ('a;b')") == 0 || statements.get(2).eq(&d"INSERT INTO t (v) VALUES ('O'';R')") == 0
+        return 22
+    if !QdbPgwire.transaction_batch(&statements)
+        return 23
+    ordered_lookup = match SqlQuery.parse(&d"SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1")
+        SqlQueryParseError(_) => false
+        SqlQueryParsed(query) => QdbPgwire.ordered_scalar_lookup(&query)
+    if !ordered_lookup
+        return 24
+    insert_wrapper = QdbPgwire.json_returning_source(&d"WITH ins AS (INSERT INTO \"posts\" (\"title\") VALUES ('a)b') RETURNING *) SELECT to_jsonb(ins)::text FROM ins")
+    if insert_wrapper.eq(&d"INSERT INTO posts (title) VALUES ('a)b')") == 0
+        return 25
+    update_wrapper = QdbPgwire.json_returning_source(&d"WITH w AS (UPDATE \"posts\" SET \"title\" = 'A\"B' WHERE id = 1 RETURNING *) SELECT to_jsonb(w)::text FROM w")
+    if update_wrapper.eq(&d"UPDATE posts SET title = 'A\"B' WHERE id = 1") == 0
+        return 26
+    delete_wrapper = QdbPgwire.json_returning_source(&d"WITH w AS (DELETE FROM \"posts\" WHERE id = 1 RETURNING *) SELECT to_jsonb(w)::text FROM w")
+    if delete_wrapper.eq(&d"DELETE FROM posts WHERE id = 1") == 0
+        return 34
+    unsupported_wrapper = QdbPgwire.json_returning_source(&d"WITH x AS (INSERT INTO posts (title) VALUES ('a') RETURNING *) SELECT * FROM x")
+    if unsupported_wrapper.len() != 0
+        return 27
+    seawater_alias = QdbPgwire.strip_seawater_alias(&d"SELECT t.* FROM rd_articles t WHERE t.id = 1 AND t.slug = 't.slug'")
+    if seawater_alias.eq(&d"SELECT * FROM rd_articles t WHERE id = 1 AND slug = 't.slug'") == 0
+        return 32
+    qualified_read = match SqlQuery.parse(&seawater_alias)
+        SqlQueryParseError(_) => false
+        SqlQueryParsed(query) => query.select_all && query.has_filter && query.table_name.eq(&d"rd_articles") != 0
+    if !qualified_read
+        return 33
+    resolved_now = QdbPgwire.resolve_json_now(&d"UPDATE rd_articles SET title = 'now()', slug = 'my_now()', updated_at = now() WHERE id = 1")
+    if resolved_now.index_of(&d"title = 'now()'") < 0 || resolved_now.index_of(&d"slug = 'my_now()'") < 0 || resolved_now.index_of(&d"updated_at = '") < 0
+        return 34
+    resolved_mutation = match QdbSqlMutation.parse(&resolved_now)
+        SqlMutationError(_) => false
+        SqlMutationParsed(table, delete, names, _, predicates, _) => table.eq(&d"rd_articles") != 0 && !delete && names.len() == 3 && predicates.len() == 1
+        SqlMutationNotMutation => false
+    if !resolved_mutation
+        return 35
+    count_source = QdbPgwire.count_star_source(&d"SELECT count(*) FROM \"rd_articles\" t WHERE t.\"slug\" = 'segundo'")
+    normalized_count_source = QdbPgwire.strip_seawater_alias(&QdbPgwire.normalize_quoted_identifiers(&count_source))
+    parsed_count_source = match SqlQuery.parse(&normalized_count_source)
+        SqlQueryParseError(_) => false
+        SqlQueryParsed(query) => query.select_all && query.has_filter && query.table_name.eq(&d"rd_articles") != 0
+    if !parsed_count_source
+        return 36
+    if QdbPgwire.count_star_source(&d"SELECT count(id) FROM rd_articles").len() != 0
+        return 37
+    if QdbPgwire.count_star_source(&d"SELECT count(*) FROM").len() != 0
+        return 38
+    pluck = QdbPgwire.parse_json_pluck(&d"SELECT coalesce(jsonb_agg(x.\"title\"), '[]'::jsonb)::text FROM (SELECT t.* FROM \"rd_articles\" t ORDER BY t.\"id\" ASC) x")
+    pluck_ok = match pluck
+        PgJsonPluckParsed(inner, column) => inner.index_of(&d"SELECT t.* FROM rd_articles t") == 0 && column.eq(&d"title") != 0
+        _ => false
+    if !pluck_ok
+        return 39
+    values = match QdbPgwire.json_dataset_single_column(&d"{\"dataset\":[[\"uno\"],[null],[1],[true]]}")
+        PgJsonDataset(rows) => rows
+        PgJsonDatasetError(_) => List.new[String]()
+    if values.len() != 4 || values.get(0).eq(&d"\"uno\"") == 0 || values.get(1).eq(&d"null") == 0 || values.get(2).eq(&d"1") == 0 || values.get(3).eq(&d"true") == 0
+        return 40
+    with_many = QdbPgwire.parse_json_with_many(&d"SELECT coalesce(jsonb_agg(t), '[]'::jsonb)::text FROM (SELECT t.*, coalesce((SELECT jsonb_agg(c) FROM \"rd_comments\" c WHERE c.\"article_id\" = t.id), '[]'::jsonb) AS \"comments\" FROM \"rd_articles\" t WHERE t.\"id\" = 1 LIMIT 1) t")
+    with_many_ok = match with_many
+        PgJsonWithManyParsed(inner, child, foreign_key, key, aggregate) => inner.index_of(&d"SELECT * FROM rd_articles t") == 0 && child.eq(&d"rd_comments") != 0 && foreign_key.eq(&d"article_id") != 0 && key.eq(&d"comments") != 0 && aggregate
+        _ => false
+    if !with_many_ok
+        return 41
+    with_many_first = QdbPgwire.parse_json_with_many(&d"SELECT to_jsonb(t)::text FROM (SELECT t.*, coalesce((SELECT jsonb_agg(c) FROM \"rd_comments\" c WHERE c.\"article_id\" = t.id), '[]'::jsonb) AS \"comments\" FROM \"rd_articles\" t WHERE t.\"id\" = 1 LIMIT 1) t")
+    with_many_first_ok = match with_many_first
+        PgJsonWithManyParsed(_, _, _, _, aggregate) => !aggregate
+        _ => false
+    if !with_many_first_ok
+        return 42
+    malformed_with_many = QdbPgwire.parse_json_with_many(&d"SELECT to_jsonb(t)::text FROM (SELECT t.*, count(*) AS comments FROM rd_articles t) t")
+    malformed_not_query = match malformed_with_many
+        PgJsonWithManyNotQuery => true
+        _ => false
+    if !malformed_not_query
+        return 43
+    0

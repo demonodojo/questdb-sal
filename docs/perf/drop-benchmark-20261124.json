@@ -1,0 +1,243 @@
+{
+  "date_utc": "2026-11-24T16:52:31Z",
+  "machine": "Linux-7.0.0-43-generic-x86_64-desconocido-with-glibc2.43",
+  "architecture": "x86_64",
+  "cpu_count": 20,
+  "scenario": {
+    "operation": "DROP TABLE",
+    "repetitions": 10,
+    "warmups": 1,
+    "schema": "(id BIGINT, value INT)",
+    "rows_per_table": 1,
+    "http": "GET /exec with identical SQL; setup and post-drop SELECT validation excluded",
+    "questdb": "isolated QuestDB OSS 10.1.0 process and temporary root"
+  },
+  "versions": {
+    "questdb_rust_commit": "19b5bae5a8f28e449bac880c99dd28ac51050553",
+    "sal_commit": "a02b6019ba13833de90c7a04aaf8e1c570e4d01a",
+    "questdb": "OSS 10.1.0",
+    "questdb_jar_sha256": "aacd9aa41df07402e70820fa05bedcd39d872bc4dcdd96052fed5af5e040154e"
+  },
+  "harness_sha256": "2b60cd3417b728324532e4dc81d8d4e2834119d6112aef5d3be029cd874580b7",
+  "engines": {
+    "sal": {
+      "summary": {
+        "operations": 10,
+        "latency_ms_p50": 7.8763015,
+        "latency_ms_p99": 8.24552689,
+        "latency_ms_min": 7.425945,
+        "latency_ms_max": 8.249314,
+        "latency_ms_stdev": 0.23547080451866378,
+        "throughput_ops_per_second": 126.5606510279889
+      },
+      "samples": [
+        {
+          "repetition": 0,
+          "latency_ms": 7.910666
+        },
+        {
+          "repetition": 1,
+          "latency_ms": 7.841937
+        },
+        {
+          "repetition": 2,
+          "latency_ms": 8.013017
+        },
+        {
+          "repetition": 3,
+          "latency_ms": 7.425945
+        },
+        {
+          "repetition": 4,
+          "latency_ms": 7.752349
+        },
+        {
+          "repetition": 5,
+          "latency_ms": 7.81334
+        },
+        {
+          "repetition": 6,
+          "latency_ms": 7.978354
+        },
+        {
+          "repetition": 7,
+          "latency_ms": 7.821343
+        },
+        {
+          "repetition": 8,
+          "latency_ms": 8.249314
+        },
+        {
+          "repetition": 9,
+          "latency_ms": 8.207235
+        }
+      ],
+      "process_resources_before": {
+        "rss_kib_current": 3676,
+        "rss_kib_peak": 3676,
+        "cpu_seconds": 0.02,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resources_after": {
+        "rss_kib_current": 3952,
+        "rss_kib_peak": 3952,
+        "cpu_seconds": 0.03,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resource_delta": {
+        "cpu_seconds": 0.009999999999999998,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_rss_kib_peak": 3952
+    },
+    "rust": {
+      "summary": {
+        "operations": 10,
+        "latency_ms_p50": 0.20307550000000002,
+        "latency_ms_p99": 0.40921184,
+        "latency_ms_min": 0.175697,
+        "latency_ms_max": 0.418871,
+        "latency_ms_stdev": 0.07811540581017863,
+        "throughput_ops_per_second": 4227.382447062603
+      },
+      "samples": [
+        {
+          "repetition": 0,
+          "latency_ms": 0.206817
+        },
+        {
+          "repetition": 1,
+          "latency_ms": 0.199334
+        },
+        {
+          "repetition": 2,
+          "latency_ms": 0.180734
+        },
+        {
+          "repetition": 3,
+          "latency_ms": 0.183661
+        },
+        {
+          "repetition": 4,
+          "latency_ms": 0.177932
+        },
+        {
+          "repetition": 5,
+          "latency_ms": 0.175697
+        },
+        {
+          "repetition": 6,
+          "latency_ms": 0.311547
+        },
+        {
+          "repetition": 7,
+          "latency_ms": 0.252647
+        },
+        {
+          "repetition": 8,
+          "latency_ms": 0.418871
+        },
+        {
+          "repetition": 9,
+          "latency_ms": 0.25829
+        }
+      ],
+      "process_resources_before": {
+        "rss_kib_current": 4144,
+        "rss_kib_peak": 4144,
+        "cpu_seconds": 0.0,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resources_after": {
+        "rss_kib_current": 4144,
+        "rss_kib_peak": 4144,
+        "cpu_seconds": 0.0,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resource_delta": {
+        "cpu_seconds": 0.0,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_rss_kib_peak": 4144
+    },
+    "questdb": {
+      "summary": {
+        "operations": 10,
+        "latency_ms_p50": 1.965347,
+        "latency_ms_p99": 2.08475261,
+        "latency_ms_min": 1.728183,
+        "latency_ms_max": 2.085146,
+        "latency_ms_stdev": 0.1270654150143408,
+        "throughput_ops_per_second": 514.550696133064
+      },
+      "samples": [
+        {
+          "repetition": 0,
+          "latency_ms": 1.853278
+        },
+        {
+          "repetition": 1,
+          "latency_ms": 2.085146
+        },
+        {
+          "repetition": 2,
+          "latency_ms": 2.004492
+        },
+        {
+          "repetition": 3,
+          "latency_ms": 2.077612
+        },
+        {
+          "repetition": 4,
+          "latency_ms": 2.080775
+        },
+        {
+          "repetition": 5,
+          "latency_ms": 1.728183
+        },
+        {
+          "repetition": 6,
+          "latency_ms": 1.926202
+        },
+        {
+          "repetition": 7,
+          "latency_ms": 2.012417
+        },
+        {
+          "repetition": 8,
+          "latency_ms": 1.81319
+        },
+        {
+          "repetition": 9,
+          "latency_ms": 1.853136
+        }
+      ],
+      "process_resources_before": {
+        "rss_kib_current": 578824,
+        "rss_kib_peak": 578824,
+        "cpu_seconds": 6.78,
+        "read_bytes": 4096,
+        "write_bytes": 0
+      },
+      "process_resources_after": {
+        "rss_kib_current": 578712,
+        "rss_kib_peak": 578712,
+        "cpu_seconds": 6.86,
+        "read_bytes": 4096,
+        "write_bytes": 0
+      },
+      "process_resource_delta": {
+        "cpu_seconds": 0.08000000000000007,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_rss_kib_peak": 578712
+    }
+  }
+}

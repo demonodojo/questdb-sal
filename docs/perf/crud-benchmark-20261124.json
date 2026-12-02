@@ -1,0 +1,368 @@
+{
+  "date_utc": "2026-11-24T07:39:50Z",
+  "machine": "Linux-7.0.0-43-generic-x86_64-desconocido-with-glibc2.43",
+  "architecture": "x86_64",
+  "cpu_count": 20,
+  "python": "3.14.4",
+  "scenario": {
+    "rows_per_table": 8,
+    "repetitions": 10,
+    "warmups_per_operation": 1,
+    "sql_update": "UPDATE t SET value = 999 WHERE id = 4",
+    "sql_delete": "DELETE FROM t WHERE id = 4",
+    "http": "GET /exec with percent-encoded query; one measured mutation/request",
+    "rust_adapter": "benchmark-only minimal HTTP shim calls the exact qdb-server/src/crud.rs::execute function; the stock Rust HTTP /exec only handles qdb-sql SELECT",
+    "resource_scope": "process counters captured around mutation requests and post-run correctness SELECTs; setup and warmup excluded; Linux /proc io byte counters may remain zero on overlay filesystems"
+  },
+  "versions": {
+    "questdb_rust_commit": "19b5bae5a8f28e449bac880c99dd28ac51050553",
+    "sal_commit": "a02b6019ba13833de90c7a04aaf8e1c570e4d01a",
+    "sal_source_worktree_dirty": true,
+    "questdb": "OSS 10.1.0",
+    "questdb_jar_sha256": "aacd9aa41df07402e70820fa05bedcd39d872bc4dcdd96052fed5af5e040154e"
+  },
+  "harness_sha256": "cb3e3368059f9e02edf63603f9b350bbe7afa912bb9e9bbcc6d8acb46fc5af23",
+  "rust_adapter_sha256": "7d239bfa84492d344f5f65400cb40912aee3f1d7eaff5448d4cbda8439bdd7e3",
+  "engines": {
+    "sal": {
+      "UPDATE": {
+        "summary": {
+          "operations": 10,
+          "latency_ms_p50": 44.7529765,
+          "latency_ms_p99": 47.40890785,
+          "latency_ms_min": 41.083668,
+          "latency_ms_max": 47.413987,
+          "latency_ms_stdev": 2.4895225957282308,
+          "throughput_ops_per_second": 22.445187175140568
+        },
+        "samples": [
+          {
+            "repetition": 0,
+            "latency_ms": 41.083668
+          },
+          {
+            "repetition": 1,
+            "latency_ms": 46.99981
+          },
+          {
+            "repetition": 2,
+            "latency_ms": 41.837491
+          },
+          {
+            "repetition": 3,
+            "latency_ms": 47.357552
+          },
+          {
+            "repetition": 4,
+            "latency_ms": 41.764565
+          },
+          {
+            "repetition": 5,
+            "latency_ms": 44.809914
+          },
+          {
+            "repetition": 6,
+            "latency_ms": 42.99963
+          },
+          {
+            "repetition": 7,
+            "latency_ms": 46.567155
+          },
+          {
+            "repetition": 8,
+            "latency_ms": 44.696039
+          },
+          {
+            "repetition": 9,
+            "latency_ms": 47.413987
+          }
+        ]
+      },
+      "DELETE": {
+        "summary": {
+          "operations": 10,
+          "latency_ms_p50": 42.255663999999996,
+          "latency_ms_p99": 44.935313390000005,
+          "latency_ms_min": 41.363967,
+          "latency_ms_max": 45.09602,
+          "latency_ms_stdev": 1.082294601276633,
+          "throughput_ops_per_second": 23.49841160959328
+        },
+        "samples": [
+          {
+            "repetition": 0,
+            "latency_ms": 42.06666
+          },
+          {
+            "repetition": 1,
+            "latency_ms": 41.363967
+          },
+          {
+            "repetition": 2,
+            "latency_ms": 41.923434
+          },
+          {
+            "repetition": 3,
+            "latency_ms": 42.046321
+          },
+          {
+            "repetition": 4,
+            "latency_ms": 41.567546
+          },
+          {
+            "repetition": 5,
+            "latency_ms": 43.310391
+          },
+          {
+            "repetition": 6,
+            "latency_ms": 42.444668
+          },
+          {
+            "repetition": 7,
+            "latency_ms": 42.788803
+          },
+          {
+            "repetition": 8,
+            "latency_ms": 42.952869
+          },
+          {
+            "repetition": 9,
+            "latency_ms": 45.09602
+          }
+        ]
+      },
+      "process_resources_before": {
+        "rss_kib_current": 19384,
+        "rss_kib_peak": 19384,
+        "cpu_seconds": 0.38,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resources_after": {
+        "rss_kib_current": 27536,
+        "rss_kib_peak": 27536,
+        "cpu_seconds": 0.5,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resource_delta": {
+        "cpu_seconds": 0.12,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_rss_kib_peak": 27536
+    },
+    "rust": {
+      "UPDATE": {
+        "summary": {
+          "operations": 10,
+          "latency_ms_p50": 0.7423405000000001,
+          "latency_ms_p99": 0.85152644,
+          "latency_ms_min": 0.708927,
+          "latency_ms_max": 0.856529,
+          "latency_ms_stdev": 0.04768631538211169,
+          "throughput_ops_per_second": 1314.9667543530331
+        },
+        "samples": [
+          {
+            "repetition": 0,
+            "latency_ms": 0.800696
+          },
+          {
+            "repetition": 1,
+            "latency_ms": 0.73195
+          },
+          {
+            "repetition": 2,
+            "latency_ms": 0.708927
+          },
+          {
+            "repetition": 3,
+            "latency_ms": 0.718911
+          },
+          {
+            "repetition": 4,
+            "latency_ms": 0.856529
+          },
+          {
+            "repetition": 5,
+            "latency_ms": 0.782253
+          },
+          {
+            "repetition": 6,
+            "latency_ms": 0.740897
+          },
+          {
+            "repetition": 7,
+            "latency_ms": 0.719863
+          },
+          {
+            "repetition": 8,
+            "latency_ms": 0.743784
+          },
+          {
+            "repetition": 9,
+            "latency_ms": 0.800945
+          }
+        ]
+      },
+      "DELETE": {
+        "summary": {
+          "operations": 10,
+          "latency_ms_p50": 0.68581,
+          "latency_ms_p99": 0.81038582,
+          "latency_ms_min": 0.663482,
+          "latency_ms_max": 0.821798,
+          "latency_ms_stdev": 0.045523839828282404,
+          "throughput_ops_per_second": 1436.5120567893437
+        },
+        "samples": [
+          {
+            "repetition": 0,
+            "latency_ms": 0.694996
+          },
+          {
+            "repetition": 1,
+            "latency_ms": 0.683695
+          },
+          {
+            "repetition": 2,
+            "latency_ms": 0.663482
+          },
+          {
+            "repetition": 3,
+            "latency_ms": 0.690006
+          },
+          {
+            "repetition": 4,
+            "latency_ms": 0.821798
+          },
+          {
+            "repetition": 5,
+            "latency_ms": 0.693943
+          },
+          {
+            "repetition": 6,
+            "latency_ms": 0.663686
+          },
+          {
+            "repetition": 7,
+            "latency_ms": 0.67808
+          },
+          {
+            "repetition": 8,
+            "latency_ms": 0.684428
+          },
+          {
+            "repetition": 9,
+            "latency_ms": 0.687192
+          }
+        ]
+      },
+      "process_resources_before": {
+        "rss_kib_current": 5232,
+        "rss_kib_peak": 5232,
+        "cpu_seconds": 0.02,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resources_after": {
+        "rss_kib_current": 5384,
+        "rss_kib_peak": 5384,
+        "cpu_seconds": 0.03,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resource_delta": {
+        "cpu_seconds": 0.009999999999999998,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_rss_kib_peak": 5384
+    },
+    "questdb": {
+      "UPDATE": {
+        "summary": {
+          "operations": 10,
+          "latency_ms_p50": 11.812646,
+          "latency_ms_p99": 19.38721571,
+          "latency_ms_min": 11.008667,
+          "latency_ms_max": 20.105126,
+          "latency_ms_stdev": 2.696243135284363,
+          "throughput_ops_per_second": 79.9892974320036
+        },
+        "samples": [
+          {
+            "repetition": 0,
+            "latency_ms": 12.085785
+          },
+          {
+            "repetition": 1,
+            "latency_ms": 11.817436
+          },
+          {
+            "repetition": 2,
+            "latency_ms": 11.45801
+          },
+          {
+            "repetition": 3,
+            "latency_ms": 12.128345
+          },
+          {
+            "repetition": 4,
+            "latency_ms": 11.807856
+          },
+          {
+            "repetition": 5,
+            "latency_ms": 11.516892
+          },
+          {
+            "repetition": 6,
+            "latency_ms": 11.88485
+          },
+          {
+            "repetition": 7,
+            "latency_ms": 20.105126
+          },
+          {
+            "repetition": 8,
+            "latency_ms": 11.008667
+          },
+          {
+            "repetition": 9,
+            "latency_ms": 11.203758
+          }
+        ]
+      },
+      "DELETE": {
+        "status": "unsupported",
+        "reason": "HTTP 400 for 'DELETE FROM bench_warm_d WHERE id = 4': b'{\"query\":\"DELETE FROM bench_warm_d WHERE id = 4\",\"error\":\"unexpected token [FROM]\",\"position\":7}'",
+        "samples": []
+      },
+      "process_resources_before": {
+        "rss_kib_current": 607540,
+        "rss_kib_peak": 607540,
+        "cpu_seconds": 8.07,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resources_after": {
+        "rss_kib_current": 608256,
+        "rss_kib_peak": 608256,
+        "cpu_seconds": 8.33,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_resource_delta": {
+        "cpu_seconds": 0.2599999999999998,
+        "read_bytes": 0,
+        "write_bytes": 0
+      },
+      "process_rss_kib_peak": 608256
+    }
+  },
+  "limitations": [
+    "p99 uses linear interpolation over the small sample count",
+    "resource counters cover the server process, not its short-lived sync subprocesses"
+  ]
+}

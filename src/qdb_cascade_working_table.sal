@@ -1,0 +1,11 @@
+import "qdb_schema_option.sal"
+import "qdb_storage_table.sal"
+
+struct QdbCascadeWorkingTable
+    name: String
+    table: Table
+    options: List[QdbSchemaOption]
+    rows: List[List[Scalar]]
+
+init QdbCascadeWorkingTable(name: String, table: Table, options: List[QdbSchemaOption], rows: List[List[Scalar]])
+    QdbCascadeWorkingTable(name, table, options, rows)

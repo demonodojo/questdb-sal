@@ -1,0 +1,9 @@
+import "qdb_cascade_change.sal"
+import "qdb_types.sal"
+
+struct QdbCascadeBatch
+    table_name: String
+    changes: List[QdbCascadeChange]
+
+init QdbCascadeBatch(table_name: String, changes: List[QdbCascadeChange])
+    QdbCascadeBatch(table_name, changes)

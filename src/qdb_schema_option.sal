@@ -1,0 +1,16 @@
+struct QdbSchemaOption
+    name: String
+    type_tag: Int
+    not_null: Bool
+    primary_key: Bool
+    unique: Bool
+    default_expr: String
+    primary_key_name: String
+    unique_name: String
+    reference_name: String
+    reference: String
+    on_delete_cascade: Bool
+    on_update_cascade: Bool
+
+init QdbSchemaOption(name: String, type_tag: Int, not_null: Bool, primary_key: Bool, unique: Bool, default_expr: String) ! alloc
+    QdbSchemaOption(name, type_tag, not_null, primary_key, unique, default_expr, d"", d"", d"", d"", false, false)

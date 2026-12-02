@@ -1,0 +1,302 @@
+{
+  "setup_sql": [
+    "CREATE TABLE tx_rows (id bigserial PRIMARY KEY, value text NOT NULL)",
+    "INSERT INTO tx_rows (value) VALUES ('before')"
+  ],
+  "queries_in_order_on_one_connection": [
+    "BEGIN",
+    "UPDATE tx_rows SET value = 'committed' WHERE id = 1",
+    "SELECT * FROM tx_rows",
+    "COMMIT",
+    "SELECT * FROM tx_rows",
+    "BEGIN",
+    "UPDATE tx_rows SET value = 'discarded' WHERE id = 1",
+    "SELECT * FROM tx_rows",
+    "ROLLBACK",
+    "SELECT * FROM tx_rows"
+  ],
+  "fixture": "/home/jmdiez/Trabajo/demonodojo/questdb-sal/tests/fixtures/h1",
+  "sal_commit": "worktree",
+  "rust_commit": "2fabdd2ffd9deb9e2432445d9cc52d3f08d7aaef",
+  "exact_packet_match_per_query": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "exact_packet_match": true,
+  "sal_packets": [
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "555044415445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000140008ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013100000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000140008ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013100000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "555044415445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000140008ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013100000009646973636172646564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000140008ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013100000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ]
+  ],
+  "rust_packets": [
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "555044415445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000140008ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013100000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000140008ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013100000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "555044415445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000140008ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013100000009646973636172646564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000140008ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013100000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ]
+  ]
+}

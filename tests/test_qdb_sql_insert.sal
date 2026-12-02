@@ -1,0 +1,82 @@
+import "../src/qdb_sql_insert.sal"
+import "io/io.sal"
+
+fn main() -> Int ! io, alloc
+    parsed = match QdbSqlInsert.parse(&d"INSERT INTO Posts (ID, title) VALUES (42, 'hello ''world'' β');")
+        SqlInsertNotInsert => 1
+        SqlInsertError(err) =>
+            Fd.new(2).write_str(&err.message)
+            2
+        SqlInsertParsed(table, columns, values, has_columns) =>
+            if table.eq(&d"posts") == 0 || !has_columns || columns.len() != 2 || values.len() != 2
+                3
+            elsif columns.get(0).eq(&d"id") == 0 || columns.get(1).eq(&d"title") == 0
+                4
+            else
+                first_ok = match values.get(0)
+                    Long(number) => number == 42
+                    _ => false
+                second_ok = match values.get(1)
+                    Text(text) => text.eq(&d"hello 'world' β") != 0
+                    _ => false
+                if first_ok && second_ok
+                    0
+                else
+                    5
+    if parsed != 0
+        return parsed
+    implicit = match QdbSqlInsert.parse(&d"insert into posts values (1, NULL, true)")
+        SqlInsertParsed(name, columns, values, has_columns) =>
+            if name.eq(&d"posts") != 0 && !has_columns && columns.len() == 0 && values.len() == 3
+                0
+            else
+                6
+        _ => 7
+    if implicit != 0
+        return implicit
+    malformed = match QdbSqlInsert.parse(&d"INSERT INTO posts VALUES (1, )")
+        SqlInsertError(_) => 0
+        _ => 8
+    if malformed != 0
+        return malformed
+    multi = match QdbSqlInsert.parse(&d"INSERT INTO comments (article_id, body) VALUES (7, 'uno'), (7, 'dos, también O''Reilly')")
+        SqlInsertParsedMany(table, columns, rows, has_columns) =>
+            if table.eq(&d"comments") == 0 || !has_columns || columns.len() != 2 || rows.len() != 2 || rows.get(0).len() != 2 || rows.get(1).len() != 2
+                10
+            else
+                first_id = match rows.get(0).get(0)
+                    Long(value) => value == 7
+                    _ => false
+                second_body = match rows.get(1).get(1)
+                    Text(value) => value.eq(&d"dos, también O'Reilly") != 0
+                    _ => false
+                if first_id && second_body
+                    0
+                else
+                    11
+        _ => 12
+    if multi != 0
+        return multi
+    implicit_multi = match QdbSqlInsert.parse(&d"INSERT INTO comments VALUES (1, 'a'), (2, 'b')")
+        SqlInsertParsedMany(name, columns, rows, has_columns) =>
+            if name.eq(&d"comments") != 0 && !has_columns && columns.len() == 0 && rows.len() == 2
+                0
+            else
+                13
+        _ => 14
+    if implicit_multi != 0
+        return implicit_multi
+    trailing_row = match QdbSqlInsert.parse(&d"INSERT INTO comments VALUES (1, 'a'),")
+        SqlInsertError(_) => true
+        _ => false
+    if !trailing_row
+        return 15
+    malformed_multi = match QdbSqlInsert.parse(&d"INSERT INTO comments VALUES (1, 'a'), (2, )")
+        SqlInsertError(_) => true
+        _ => false
+    if !malformed_multi
+        return 16
+    non_insert = match QdbSqlInsert.parse(&d"SELECT id FROM posts")
+        SqlInsertNotInsert => 0
+        _ => 9
+    non_insert

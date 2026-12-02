@@ -1,0 +1,263 @@
+import "qdb_sql_insert.sal"
+import "qdb_sql_query.sal"
+import "qdb_types.sal"
+
+struct QdbSqlMutation
+    marker: Int
+
+enum SqlMutationPredicate
+    SqlMutationPredicate(String, Int, List[Scalar])
+
+enum SqlMutationResult
+    SqlMutationNotMutation
+    SqlMutationError(Error)
+    SqlMutationParsed(String, Bool, List[String], List[Scalar], List[SqlMutationPredicate], List[String])
+
+enum SqlMutationReturningResult
+    SqlMutationReturningParsed(List[String])
+    SqlMutationReturningError(Error)
+
+static QdbSqlMutation.parse(sql: &String) -> SqlMutationResult ! alloc
+    position = 0
+    skip_sql_space(sql, &mut position)
+    delete = sql_keyword_at(sql, position, &d"delete")
+    update = sql_keyword_at(sql, position, &d"update")
+    if !delete && !update
+        return SqlMutationNotMutation
+    if delete
+        position = position + 6
+        skip_sql_space(sql, &mut position)
+        if !sql_keyword_at(sql, position, &d"from")
+            return SqlMutationError(error_new(d"DELETE requires FROM"))
+        position = position + 4
+    else
+        position = position + 6
+    skip_sql_space(sql, &mut position)
+    table_result = sql_identifier(sql, &mut position)
+    table_name = match table_result
+        SqlIdentifierValue(name) => QdbSqlMutation.lower_name(&name)
+        SqlIdentifierError => d""
+    if table_name.len() == 0
+        return SqlMutationError(error_new(d"mutation requires a table name"))
+    names = List.new[String]()
+    values = List.new[Scalar]()
+    skip_sql_space(sql, &mut position)
+    if update
+        if !sql_keyword_at(sql, position, &d"set")
+            return SqlMutationError(error_new(d"UPDATE requires SET"))
+        position = position + 3
+        reading = true
+        while reading
+            skip_sql_space(sql, &mut position)
+            name_result = sql_identifier(sql, &mut position)
+            name = match name_result
+                SqlIdentifierValue(value) => QdbSqlMutation.lower_name(&value)
+                SqlIdentifierError => d""
+            if name.len() == 0
+                return SqlMutationError(error_new(d"invalid UPDATE assignment column"))
+            skip_sql_space(sql, &mut position)
+            if position >= sql.len() || sql.char(position) != 61
+                return SqlMutationError(error_new(d"UPDATE assignment requires equals"))
+            position = position + 1
+            value_result = QdbSqlInsert.parse_value(sql, &mut position)
+            parse_error = error_new(d"")
+            match value_result
+                SqlLiteralError(err) =>
+                    parse_error = err
+                SqlLiteralValue(value) =>
+                    names.push(name.clone())
+                    values.push(value)
+            if parse_error.message.len() > 0
+                return SqlMutationError(parse_error)
+            skip_sql_space(sql, &mut position)
+            if position < sql.len() && sql.char(position) == 44
+                position = position + 1
+            else
+                reading = false
+        if names.len() == 0
+            return SqlMutationError(error_new(d"UPDATE requires at least one assignment"))
+    if !sql_keyword_at(sql, position, &d"where")
+        if delete
+            returning = List.new[String]()
+            if sql_keyword_at(sql, position, &d"returning")
+                position = position + 9
+                match QdbSqlMutation.parse_returning_targets(sql, &mut position)
+                    SqlMutationReturningParsed(columns) =>
+                        returning = columns
+                    SqlMutationReturningError(err) =>
+                        return SqlMutationError(err)
+            if position < sql.len() && sql.char(position) == 59
+                position = position + 1
+            skip_sql_space(sql, &mut position)
+            if position == sql.len()
+                return SqlMutationParsed(table_name, true, names, values, List.new[SqlMutationPredicate](), returning)
+            return SqlMutationError(error_new(d"unsupported DELETE clause"))
+        return SqlMutationError(error_new(d"CRUD mutation requires a WHERE predicate"))
+    position = position + 5
+    skip_sql_space(sql, &mut position)
+    predicates = List.new[SqlMutationPredicate]()
+    reading_predicates = true
+    while reading_predicates
+        predicate_result = sql_identifier(sql, &mut position)
+        predicate_name = match predicate_result
+            SqlIdentifierValue(name) => QdbSqlMutation.lower_name(&name)
+            SqlIdentifierError => d""
+        if predicate_name.len() == 0
+            return SqlMutationError(error_new(d"WHERE requires a column name"))
+        skip_sql_space(sql, &mut position)
+        comparison = -1
+        predicate_values = List.new[Scalar]()
+        negated_in = false
+        if sql_keyword_at(sql, position, &d"not")
+            negated_in = true
+            position = position + 3
+            skip_sql_space(sql, &mut position)
+            if !sql_keyword_at(sql, position, &d"in")
+                return SqlMutationError(error_new(d"mutation NOT requires IN"))
+        if sql_keyword_at(sql, position, &d"in")
+            position = position + 2
+            skip_sql_space(sql, &mut position)
+            if position >= sql.len() || sql.char(position) != 40
+                return SqlMutationError(error_new(d"mutation IN requires a parenthesized value list"))
+            position = position + 1
+            skip_sql_space(sql, &mut position)
+            if position >= sql.len() || sql.char(position) == 41
+                return SqlMutationError(error_new(d"mutation IN list cannot be empty"))
+            reading_values = true
+            while reading_values
+                match QdbSqlInsert.parse_value(sql, &mut position)
+                    SqlLiteralError(err) =>
+                        return SqlMutationError(err)
+                    SqlLiteralValue(value) =>
+                        predicate_values.push(value)
+                skip_sql_space(sql, &mut position)
+                if position < sql.len() && sql.char(position) == 44
+                    position = position + 1
+                    skip_sql_space(sql, &mut position)
+                    if position >= sql.len() || sql.char(position) == 41
+                        return SqlMutationError(error_new(d"mutation IN list has a trailing comma"))
+                elsif position < sql.len() && sql.char(position) == 41
+                    position = position + 1
+                    reading_values = false
+                else
+                    return SqlMutationError(error_new(d"mutation IN list requires ',' or ')'"))
+            comparison = if negated_in
+                9
+            else
+                8
+        elsif sql_keyword_at(sql, position, &d"ilike")
+            comparison = 11
+            position = position + 5
+        elsif sql_keyword_at(sql, position, &d"like")
+            comparison = 10
+            position = position + 4
+        elsif sql_keyword_at(sql, position, &d"is")
+            position = position + 2
+            skip_sql_space(sql, &mut position)
+            is_not = false
+            if sql_keyword_at(sql, position, &d"not")
+                is_not = true
+                position = position + 3
+                skip_sql_space(sql, &mut position)
+            if !sql_keyword_at(sql, position, &d"null")
+                return SqlMutationError(error_new(d"mutation IS predicate requires NULL"))
+            position = position + 4
+            comparison = if is_not
+                7
+            else
+                6
+        elsif position < sql.len() && sql.char(position) == 61
+            comparison = 0
+            position = position + 1
+        elsif position < sql.len() && sql.char(position) == 33
+            position = position + 1
+            if position >= sql.len() || sql.char(position) != 61
+                return SqlMutationError(error_new(d"expected equals after exclamation mark in mutation predicate"))
+            comparison = 1
+            position = position + 1
+        elsif position < sql.len() && sql.char(position) == 60
+            position = position + 1
+            if position < sql.len() && sql.char(position) == 62
+                comparison = 1
+                position = position + 1
+            elsif position < sql.len() && sql.char(position) == 61
+                comparison = 3
+                position = position + 1
+            else
+                comparison = 2
+        elsif position < sql.len() && sql.char(position) == 62
+            position = position + 1
+            if position < sql.len() && sql.char(position) == 61
+                comparison = 5
+                position = position + 1
+            else
+                comparison = 4
+        else
+            return SqlMutationError(error_new(d"mutation predicate requires =, !=, <>, <, <=, >, >=, LIKE, ILIKE or IS NULL"))
+        if (comparison >= 0 && comparison < 6) || comparison == 10 || comparison == 11
+            match QdbSqlInsert.parse_value(sql, &mut position)
+                SqlLiteralError(err) =>
+                    return SqlMutationError(err)
+                SqlLiteralValue(value) =>
+                    predicate_values.push(value)
+        predicates.push(SqlMutationPredicate(predicate_name, comparison, predicate_values))
+        skip_sql_space(sql, &mut position)
+        if sql_keyword_at(sql, position, &d"and")
+            position = position + 3
+            skip_sql_space(sql, &mut position)
+            if position >= sql.len() || sql.char(position) == 59
+                return SqlMutationError(error_new(d"AND in mutation predicate requires another condition"))
+        else
+            reading_predicates = false
+    returning = List.new[String]()
+    skip_sql_space(sql, &mut position)
+    if sql_keyword_at(sql, position, &d"returning")
+        position = position + 9
+        match QdbSqlMutation.parse_returning_targets(sql, &mut position)
+            SqlMutationReturningParsed(columns) =>
+                returning = columns
+            SqlMutationReturningError(err) =>
+                return SqlMutationError(err)
+    if position < sql.len() && sql.char(position) == 59
+        position = position + 1
+    skip_sql_space(sql, &mut position)
+    if position != sql.len()
+        SqlMutationError(error_new(d"unsupported UPDATE or DELETE clause"))
+    else
+        SqlMutationParsed(table_name, delete, names, values, predicates, returning)
+
+static QdbSqlMutation.parse_returning_targets(sql: &String, position: &mut Int) -> SqlMutationReturningResult ! alloc
+    skip_sql_space(sql, position)
+    columns = List.new[String]()
+    if *position < sql.len() && sql.char(*position) == 42
+        columns.push(d"*")
+        *position = *position + 1
+        return SqlMutationReturningParsed(columns)
+    while *position < sql.len()
+        name_result = sql_identifier(sql, position)
+        name = match name_result
+            SqlIdentifierValue(value) => QdbSqlMutation.lower_name(&value)
+            SqlIdentifierError => d""
+        if name.len() == 0
+            return SqlMutationReturningError(error_new(d"RETURNING requires '*' or a column list"))
+        columns.push(name)
+        skip_sql_space(sql, position)
+        if *position < sql.len() && sql.char(*position) == 44
+            *position = *position + 1
+            skip_sql_space(sql, position)
+            if *position >= sql.len() || sql.char(*position) == 59
+                return SqlMutationReturningError(error_new(d"RETURNING column list has a trailing comma"))
+        else
+            return SqlMutationReturningParsed(columns)
+    SqlMutationReturningError(error_new(d"RETURNING requires '*' or a column list"))
+
+static QdbSqlMutation.lower_name(name: &String) -> String ! alloc
+    result = d""
+    index = 0
+    while index < name.len()
+        code = name.char(index)
+        if code >= 65 && code <= 90
+            code = code + 32
+        result = result + utf8_codepoint_string(code)
+        index = index + 1
+    result

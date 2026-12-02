@@ -1,0 +1,73 @@
+import "io/fs.sal"
+import "qdb_storage_create.sal"
+import "qdb_storage_writer.sal"
+
+struct QdbDatabasePublish
+    data_dir: String
+    stage_root: String
+
+init QdbDatabasePublish(data_dir: String, stage_root: String)
+    QdbDatabasePublish(data_dir, stage_root)
+
+static QdbDatabasePublish.recover(data_dir: &String) -> Int ! io, alloc
+    database = data_dir + "/db"
+    old = data_dir + "/.qdb-sal-db-old"
+    new = data_dir + "/.qdb-sal-db-new"
+    old_exists = Path.new(old.clone()).is_dir() != 0
+    database_exists = Path.new(database.clone()).is_dir() != 0
+    new_exists = Path.new(new.clone()).is_dir() != 0
+    if old_exists
+        if database_exists
+            if QdbStorageWriter.remove_tree(&old) < 0
+                return -1
+        elsif QdbStorageWriter.rename_path(&old, &database) < 0
+            return -1
+        if new_exists && QdbStorageWriter.remove_tree(&new) < 0
+            return -1
+        QdbStorageCreate.sync_path(data_dir)
+    elsif database_exists && new_exists
+        if QdbStorageWriter.remove_tree(&new) < 0
+            return -1
+        QdbStorageCreate.sync_path(data_dir)
+    elsif !database_exists && new_exists
+        -1
+    else
+        0
+
+method QdbDatabasePublish.publish(&self) -> Int ! io, alloc
+    data_dir = self.data_dir.clone()
+    stage_root = self.stage_root.clone()
+    if QdbDatabasePublish.recover(&data_dir) < 0
+        return -1
+    database = data_dir + "/db"
+    stage_db = stage_root + "/db"
+    new = data_dir + "/.qdb-sal-db-new"
+    old = data_dir + "/.qdb-sal-db-old"
+    if Path.new(stage_db.clone()).is_dir() == 0
+        return -1
+    if Path.new(database.clone()).is_dir() == 0 && Path.new(database.clone()).mkdir() < 0
+        return -1
+    if QdbStorageCreate.sync_path(&stage_root) != 0 || QdbStorageCreate.sync_path(&data_dir) != 0
+        return -1
+    if QdbStorageWriter.rename_path(&stage_db, &new) < 0
+        return -1
+    if QdbStorageCreate.sync_path(&stage_root) != 0 || QdbStorageCreate.sync_path(&data_dir) != 0
+        QdbDatabasePublish.recover(&data_dir)
+        return -1
+    if QdbStorageWriter.rename_path(&database, &old) < 0
+        QdbDatabasePublish.recover(&data_dir)
+        return -1
+    if QdbStorageCreate.sync_path(&data_dir) != 0
+        QdbDatabasePublish.recover(&data_dir)
+        return -1
+    if QdbStorageWriter.rename_path(&new, &database) < 0
+        QdbDatabasePublish.recover(&data_dir)
+        return -1
+    if QdbStorageCreate.sync_path(&data_dir) != 0
+        QdbDatabasePublish.recover(&data_dir)
+        return -1
+    if QdbStorageWriter.remove_tree(&old) < 0
+        return -1
+    if QdbStorageWriter.remove_tree(&stage_root) < 0
+        return -1
+    QdbStorageCreate.sync_path(&data_dir)

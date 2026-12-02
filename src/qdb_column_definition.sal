@@ -1,0 +1,24 @@
+import "qdb_types.sal"
+
+struct QdbColumnDefinition
+    name: String
+    type_tag: Int
+
+method QdbColumnDefinition.valid(&self) -> Bool
+    name_len = self.name.len()
+    if name_len < 1 || name_len > 255 || !qdb_column_name_start(self.name.char(0))
+        return false
+    index = 1
+    valid_name = true
+    while index < name_len && valid_name
+        if !qdb_column_name_continue(self.name.char(index))
+            valid_name = false
+        index = index + 1
+    valid_tag = self.type_tag == TAG_BOOLEAN || self.type_tag == TAG_BYTE || self.type_tag == TAG_SHORT || self.type_tag == TAG_INT || self.type_tag == TAG_LONG || self.type_tag == TAG_DATE || self.type_tag == TAG_TIMESTAMP || self.type_tag == TAG_FLOAT || self.type_tag == TAG_DOUBLE || self.type_tag == TAG_STRING || self.type_tag == TAG_VARCHAR
+    valid_name && valid_tag
+
+fn qdb_column_name_start(code: Int) -> Bool
+    (code >= 97 && code <= 122) || code == 95
+
+fn qdb_column_name_continue(code: Int) -> Bool
+    qdb_column_name_start(code) || (code >= 48 && code <= 57)

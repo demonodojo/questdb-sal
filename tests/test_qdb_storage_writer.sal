@@ -1,0 +1,131 @@
+import "../src/qdb_types.sal"
+import "../src/qdb_column_definition.sal"
+import "../src/qdb_storage_create.sal"
+import "../src/qdb_storage_table.sal"
+import "../src/qdb_storage_writer.sal"
+import "io/fs.sal"
+import "io/time.sal"
+import "io/io.sal"
+
+fn main() -> Int ! io, alloc
+    columns = List.new[QdbColumnDefinition]()
+    columns.push(QdbColumnDefinition(d"id", TAG_LONG))
+    columns.push(QdbColumnDefinition(d"title", TAG_STRING))
+    columns.push(QdbColumnDefinition(d"score", TAG_INT))
+    columns.push(QdbColumnDefinition(d"active", TAG_BOOLEAN))
+    columns.push(QdbColumnDefinition(d"reading", TAG_DOUBLE))
+    data_dir = "/tmp/questdb-sal-writer-test-" + uptime_ms().to_str()
+    if Path.new(data_dir).mkdir() < 0
+        return 1
+    create = match QdbStorageCreate.create(&data_dir, &d"posts", &columns)
+        ErrorResultErr(_) => 2
+        ErrorResultOk(_) => 0
+    if create != 0
+        return create
+    first = List.new[Scalar]()
+    first.push(Long(1))
+    first.push(Text(d"hello β"))
+    first.push(IntValue(7))
+    first.push(Boolean(true))
+    first.push(Double(1.5))
+    appended_first = match QdbStorageWriter.append_row(&data_dir, &d"posts", &first)
+        WriterError(_) => 3
+        WriterOk(_) => 0
+    if appended_first != 0
+        return appended_first
+    second = List.new[Scalar]()
+    second.push(Long(2))
+    second.push(Null)
+    second.push(Null)
+    second.push(Boolean(false))
+    second.push(Null)
+    appended_second = match QdbStorageWriter.append_row(&data_dir, &d"posts", &second)
+        WriterError(_) => 4
+        WriterOk(_) => 0
+    if appended_second != 0
+        return appended_second
+    initial = match open_table(&data_dir, &d"posts")
+        TableError(_) => 5
+        TableOk(table) =>
+            if table.row_count != 2 || table.txn.txn != 2 || table.txn.transient_row_count != 2
+                return 6
+            id = table.columns.get(0)
+            title = table.columns.get(1)
+            score = table.columns.get(2)
+            active = table.columns.get(3)
+            reading = table.columns.get(4)
+            first_text_ok = match title.get(0)
+                Text(value) => value.eq(&d"hello β") != 0
+                _ => false
+            if !first_text_ok
+                Fd.new(2).write_str(&scalar_to_string(&title.get(0)))
+            first_reading = match reading.get(0)
+                Double(value) => value
+                _ => 0.0
+            first_reading_ok = first_reading == 1.5
+            if !first_text_ok
+                return 7
+            if !first_reading_ok
+                return 10
+            if !scalar_is_null(&title.get(1)) || !scalar_is_null(&score.get(1)) || !scalar_is_null(&reading.get(1))
+                return 8
+            first_id_ok = match id.get(0)
+                Long(value) => value == 1
+                _ => false
+            first_score_ok = match score.get(0)
+                IntValue(value) => value == 7
+                _ => false
+            first_active_ok = match active.get(0)
+                Boolean(value) => value
+                _ => false
+            second_id_ok = match id.get(1)
+                Long(value) => value == 2
+                _ => false
+            second_active_ok = match active.get(1)
+                Boolean(value) => !value
+                _ => false
+            if !first_id_ok
+                return 9
+            if !first_score_ok
+                return 11
+            if !first_active_ok
+                return 12
+            if !second_id_ok
+                return 13
+            if !second_active_ok
+                return 14
+            0
+    if initial != 0
+        return initial
+    replacement_row = List.new[Scalar]()
+    replacement_row.push(Null)
+    replacement_row.push(Text(d"rewritten"))
+    replacement_row.push(IntValue(9))
+    replacement_row.push(Boolean(false))
+    replacement_row.push(Double(2.5))
+    replacement_rows = List.new[List[Scalar]]()
+    replacement_rows.push(replacement_row)
+    rewritten = match QdbStorageWriter.replace_rows(&data_dir, &d"posts", &replacement_rows)
+        WriterError(_) => 15
+        WriterOk(count) => if count == 1
+            0
+        else
+            16
+    if rewritten != 0
+        return rewritten
+    match open_table(&data_dir, &d"posts")
+        TableError(_) => 17
+        TableOk(table) =>
+            if table.row_count != 1 || table.meta.table_id != 0
+                return 18
+            ids = table.columns.get(0)
+            if !scalar_is_null(&ids.get(0))
+                return 21
+            rewritten_title = table.columns.get(1)
+            match rewritten_title.get(0)
+                Text(value) =>
+                    if value.eq(&d"rewritten") != 0
+                        0
+                    else
+                        19
+                _ => 20

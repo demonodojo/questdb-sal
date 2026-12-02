@@ -1,0 +1,252 @@
+import "../src/qdb_sql_mutation.sal"
+import "io/io.sal"
+
+fn condition_is(predicates: &List[SqlMutationPredicate], index: Int, name: &String, operator: Int) -> Bool
+    match predicates.get(index)
+        SqlMutationPredicate(actual_name, actual_operator, _) =>
+            if actual_name.eq(name) != 0 && actual_operator == operator
+                true
+            else
+                false
+
+fn one_condition_is(predicates: &List[SqlMutationPredicate], name: &String, operator: Int) -> Bool
+    if predicates.len() == 1
+        condition_is(predicates, 0, name, operator)
+    else
+        false
+
+fn condition_has_long(predicates: &List[SqlMutationPredicate], index: Int, expected: Int) -> Bool
+    match predicates.get(index)
+        SqlMutationPredicate(_, _, values) =>
+            if values.len() != 1
+                return false
+            match values.get(0)
+                Long(number) =>
+                    if number == expected
+                        true
+                    else
+                        false
+                _ => false
+        _ => false
+
+fn condition_has_text(predicates: &List[SqlMutationPredicate], index: Int, expected: &String) -> Bool
+    match predicates.get(index)
+        SqlMutationPredicate(_, _, values) =>
+            if values.len() != 1
+                return false
+            match values.get(0)
+                Text(value) =>
+                    if value.eq(expected) != 0
+                        true
+                    else
+                        false
+                _ => false
+        _ => false
+
+fn condition_has_no_values(predicates: &List[SqlMutationPredicate], index: Int) -> Bool
+    match predicates.get(index)
+        SqlMutationPredicate(_, _, values) =>
+            if values.len() == 0
+                true
+            else
+                false
+        _ => false
+
+fn condition_has_value_count(predicates: &List[SqlMutationPredicate], index: Int, expected: Int) -> Bool
+    match predicates.get(index)
+        SqlMutationPredicate(_, _, values) =>
+            if values.len() == expected
+                true
+            else
+                false
+        _ => false
+
+fn condition_has_null_at(predicates: &List[SqlMutationPredicate], index: Int, value_index: Int) -> Bool
+    match predicates.get(index)
+        SqlMutationPredicate(_, _, values) =>
+            match values.get(value_index)
+                Null => true
+                _ => false
+        _ => false
+
+fn main() -> Int ! io, alloc
+    updated = match QdbSqlMutation.parse(&d"UPDATE Posts SET title = 'changed', score = 11 WHERE ID = 2;")
+        SqlMutationNotMutation => 1
+        SqlMutationError(err) =>
+            Fd.new(2).write_str(&err.message)
+            2
+        SqlMutationParsed(table, delete, names, values, predicates, _) =>
+            if table.eq(&d"posts") == 0 || delete || names.len() != 2 || values.len() != 2 || !one_condition_is(&predicates, &d"id", 0)
+                3
+            else
+                first_ok = match values.get(0)
+                    Text(text) => text.eq(&d"changed") != 0
+                    _ => false
+                second_ok = match values.get(1)
+                    Long(number) => number == 11
+                    _ => false
+                expected_ok = condition_has_long(&predicates, 0, 2)
+                if first_ok && second_ok && expected_ok
+                    0
+                else
+                    4
+    if updated != 0
+        return updated
+    deleted = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE title = 'contains WHERE'")
+        SqlMutationParsed(table, delete, names, values, predicates, _) =>
+            text_ok = condition_has_text(&predicates, 0, &d"contains WHERE")
+            if table.eq(&d"posts") != 0 && delete && names.len() == 0 && values.len() == 0 && one_condition_is(&predicates, &d"title", 0) && text_ok
+                0
+            else
+                5
+        _ => 6
+    if deleted != 0
+        return deleted
+    range = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE id >= 1")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if delete && one_condition_is(&predicates, &d"id", 5) && condition_has_long(&predicates, 0, 1)
+                0
+            else
+                7
+        _ => 8
+    if range != 0
+        return range
+    not_equal = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE id != 9")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if delete && one_condition_is(&predicates, &d"id", 1) && condition_has_long(&predicates, 0, 9)
+                0
+            else
+                11
+        _ => 12
+    if not_equal != 0
+        return not_equal
+    like = match QdbSqlMutation.parse(&d"UPDATE posts SET title = 'matched' WHERE title LIKE 'Al%' AND title ILIKE 'AL_ce'")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if !delete && predicates.len() == 2 && condition_is(&predicates, 0, &d"title", 10) && condition_is(&predicates, 1, &d"title", 11) && condition_has_text(&predicates, 0, &d"Al%") && condition_has_text(&predicates, 1, &d"AL_ce")
+                true
+            else
+                false
+        _ => false
+    if !like
+        return 33
+    angle_not_equal = match QdbSqlMutation.parse(&d"UPDATE posts SET score = 9 WHERE id <> 4")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if !delete && one_condition_is(&predicates, &d"id", 1) && condition_has_long(&predicates, 0, 4)
+                0
+            else
+                31
+        _ => 32
+    if angle_not_equal != 0
+        return angle_not_equal
+    less_than = match QdbSqlMutation.parse(&d"UPDATE posts SET score = 3 WHERE id < 5")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if !delete && one_condition_is(&predicates, &d"id", 2) && condition_has_long(&predicates, 0, 5)
+                0
+            else
+                13
+        _ => 14
+    if less_than != 0
+        return less_than
+    is_null = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE title IS NULL")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if delete && one_condition_is(&predicates, &d"title", 6)
+                true
+            else
+                false
+        _ => false
+    if !is_null
+        return 18
+    is_not_null = match QdbSqlMutation.parse(&d"UPDATE posts SET score = 1 WHERE title IS NOT NULL;")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if !delete && one_condition_is(&predicates, &d"title", 7)
+                true
+            else
+                false
+        _ => false
+    if !is_not_null
+        return 21
+    compound = match QdbSqlMutation.parse(&d"UPDATE posts SET score = 1 WHERE id = 2 AND title IS NOT NULL AND score >= 1")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            first_ok = condition_is(&predicates, 0, &d"id", 0) && condition_has_long(&predicates, 0, 2)
+            second_ok = condition_is(&predicates, 1, &d"title", 7) && condition_has_no_values(&predicates, 1)
+            third_ok = condition_is(&predicates, 2, &d"score", 5) && condition_has_long(&predicates, 2, 1)
+            !delete && predicates.len() == 3 && first_ok && second_ok && third_ok
+        _ => false
+    if !compound
+        return 24
+    in_list = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE id IN (1, 2, 5)")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if delete && predicates.len() == 1 && condition_is(&predicates, 0, &d"id", 8) && condition_has_value_count(&predicates, 0, 3)
+                true
+            else
+                false
+        _ => false
+    if !in_list
+        return 27
+    not_in_list = match QdbSqlMutation.parse(&d"UPDATE posts SET score = 2 WHERE id NOT IN (1, NULL)")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if !delete && predicates.len() == 1 && condition_is(&predicates, 0, &d"id", 9) && condition_has_value_count(&predicates, 0, 2) && condition_has_null_at(&predicates, 0, 1)
+                true
+            else
+                false
+        _ => false
+    if !not_in_list
+        return 28
+    in_and = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE id IN (1, 2) AND title IS NOT NULL")
+        SqlMutationParsed(_, delete, _, _, predicates, _) =>
+            if delete && predicates.len() == 2 && condition_is(&predicates, 0, &d"id", 8) && condition_has_value_count(&predicates, 0, 2) && condition_is(&predicates, 1, &d"title", 7) && condition_has_no_values(&predicates, 1)
+                true
+            else
+                false
+        _ => false
+    if !in_and
+        return 29
+    malformed_and = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE id = 1 AND")
+        SqlMutationError(_) => true
+        _ => false
+    if !malformed_and
+        return 25
+    unsupported_or = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE id = 1 OR id = 2")
+        SqlMutationError(_) => true
+        _ => false
+    if !unsupported_or
+        return 26
+    missing_where = match QdbSqlMutation.parse(&d"UPDATE posts SET score = 2")
+        SqlMutationError(_) => true
+        _ => false
+    if !missing_where
+        return 9
+    delete_returning = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE id IN (1, 2) RETURNING *;")
+        SqlMutationParsed(table, delete, names, values, predicates, returning) =>
+            table.eq(&d"posts") != 0 && delete && returning.len() == 1 && returning.get(0).eq(&d"*") != 0 && names.len() == 0 && values.len() == 0 && predicates.len() == 1 && condition_is(&predicates, 0, &d"id", 8)
+        _ => false
+    if !delete_returning
+        return 36
+    delete_all_returning = match QdbSqlMutation.parse(&d"DELETE FROM posts RETURNING *")
+        SqlMutationParsed(_, delete, _, _, predicates, returning) => delete && returning.len() == 1 && returning.get(0).eq(&d"*") != 0 && predicates.len() == 0
+        _ => false
+    if !delete_all_returning
+        return 37
+    partial_returning = match QdbSqlMutation.parse(&d"DELETE FROM posts WHERE id = 1 RETURNING title, id")
+        SqlMutationParsed(_, delete, _, _, _, returning) => delete && returning.len() == 2 && returning.get(0).eq(&d"title") != 0 && returning.get(1).eq(&d"id") != 0
+        _ => false
+    if !partial_returning
+        return 38
+    update_returning = match QdbSqlMutation.parse(&d"UPDATE posts SET score = 2 WHERE id = 1 RETURNING *")
+        SqlMutationParsed(_, delete, _, _, _, returning) => !delete && returning.len() == 1 && returning.get(0).eq(&d"*") != 0
+        _ => false
+    if !update_returning
+        return 39
+    returning_trailing_comma = match QdbSqlMutation.parse(&d"UPDATE posts SET score = 2 WHERE id = 1 RETURNING id,")
+        SqlMutationError(_) => true
+        _ => false
+    if !returning_trailing_comma
+        return 41
+    delete_all = match QdbSqlMutation.parse(&d"DELETE FROM comments;")
+        SqlMutationParsed(table, delete, names, values, predicates, returning) => table.eq(&d"comments") != 0 && delete && returning.len() == 0 && names.len() == 0 && values.len() == 0 && predicates.len() == 0
+        _ => false
+    if !delete_all
+        return 16
+    match QdbSqlMutation.parse(&d"SELECT id FROM posts")
+        SqlMutationNotMutation => 0
+        _ => 10

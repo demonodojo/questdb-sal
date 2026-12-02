@@ -1,0 +1,2757 @@
+import "io/io.sal"
+import "io/net.sal"
+import "io/fs.sal"
+import "io/process.sal"
+import "io/time.sal"
+import "qdb_server.sal"
+import "qdb_sql_create.sal"
+import "qdb_schema_catalog.sal"
+import "qdb_schema_option.sal"
+import "qdb_sql_drop.sal"
+import "qdb_sql_alter.sal"
+import "qdb_sql_insert.sal"
+import "qdb_sql_mutation.sal"
+import "qdb_sql_query.sal"
+import "qdb_storage_create.sal"
+import "qdb_storage_writer.sal"
+import "qdb_storage_table.sal"
+import "qdb_database_publish.sal"
+import "qdb_types.sal"
+import "qdb_pg_session.sal"
+
+PG_PROTOCOL_V3 = 196608
+PG_SSL_REQUEST = 80877103
+PG_MAX_PACKET = 16777216
+
+enum PgJsonDatasetResult
+    PgJsonDataset(List[String])
+    PgJsonDatasetError(String)
+
+enum PgJsonPluckResult
+    PgJsonPluckNotPluck
+    PgJsonPluckParsed(String, String)
+    PgJsonPluckError(String)
+
+enum PgJsonWithManyResult
+    PgJsonWithManyNotQuery
+    PgJsonWithManyParsed(String, String, String, String, Bool)
+    PgJsonWithManyError(String)
+
+enum PgReturningProjection
+    PgReturningProjectionIndexes(List[Int])
+    PgReturningProjectionError(String)
+
+struct QdbPgwire
+    data_dir: String
+    port: Int
+
+init QdbPgwire(data_dir: String, port: Int)
+    QdbPgwire(data_dir, port)
+
+static QdbPgwire.parse_port(text: &String) -> Int
+    if text.len() == 0
+        return 0
+    value = 0
+    index = 0
+    while index < text.len()
+        digit = text.char(index) - 48
+        if digit < 0 || digit > 9 || value > 6553 || (value == 6553 && digit > 5)
+            return 0
+        value = value * 10 + digit
+        index = index + 1
+    if value == 0
+        0
+    else
+        value
+
+method QdbPgwire.run(&self) -> Int ! io, alloc
+    if QdbDatabasePublish.recover(&self.data_dir) < 0
+        Fd.new(2).write_str(&("could not recover interrupted database publication in " + self.data_dir + "\n"))
+        return 1
+    listener = tcp_listen(self.port)
+    if listener < 0
+        Fd.new(2).write_str(&("could not bind PostgreSQL listener at 127.0.0.1:" + self.port.to_str() + "\n"))
+        return 1
+    Fd.new(1).write_str(&("qdb-sal PostgreSQL Wire listening at 127.0.0.1:" + self.port.to_str() + "\n"))
+    serving = true
+    exit_code = 0
+    while serving
+        client = tcp_accept(listener, 1000)
+        if client < 0
+            serving = false
+            exit_code = 1
+        elsif client != listener
+            QdbPgwire.serve_client(client, &self.data_dir)
+    Fd.new(listener).close()
+    exit_code
+
+static QdbPgwire.serve_client(fd: Int, data_dir: &String) -> Unit ! io, alloc
+    startup_ok = QdbPgwire.startup(fd)
+    session = QdbPgSession(d"", false, false)
+    if startup_ok == 0
+        serving = true
+        ignore_until_sync = false
+        prepared_query = d""
+        portal_query = d""
+        portal_described = false
+        while serving
+            kind = Bytes.new(1)
+            kind_read = QdbPgwire.read_exact(fd, &mut kind, 0, 1)
+            if kind_read != 0
+                serving = false
+            else
+                header = Bytes.new(4)
+                if QdbPgwire.read_exact(fd, &mut header, 0, 4) != 0
+                    serving = false
+                else
+                    length = QdbPgwire.get_i32(&header, 0)
+                    if length < 4 || length > PG_MAX_PACKET
+                        serving = false
+                    else
+                        body = Bytes.new(length - 4)
+                        if QdbPgwire.read_exact(fd, &mut body, 0, length - 4) != 0
+                            serving = false
+                        elsif ignore_until_sync
+                            if kind.get_u8(0) == 83
+                                ignore_until_sync = false
+                                QdbPgwire.ready_status(fd, session.status())
+                                serving = true
+                                ()
+                            elsif kind.get_u8(0) == 88
+                                serving = false
+                                ()
+                            else
+                                serving = true
+                                ()
+                        elsif kind.get_u8(0) == 88
+                            serving = false
+                            ()
+                        elsif kind.get_u8(0) == 72
+                            serving = true
+                            ()
+                        elsif kind.get_u8(0) == 83
+                            QdbPgwire.ready_status(fd, session.status())
+                            serving = true
+                            ()
+                        elsif kind.get_u8(0) == 81
+                            query_end = 0
+                            while query_end < body.len() && body.get_u8(query_end) != 0
+                                query_end = query_end + 1
+                            if query_end == 0
+                                QdbPgwire.empty_query(fd)
+                            else
+                                sql = bytes_view(&body, 0, query_end).to_str()
+                                QdbPgwire.simple_query(fd, data_dir, &mut session, &sql)
+                            QdbPgwire.ready_status(fd, session.status())
+                            serving = true
+                            ()
+                        elsif kind.get_u8(0) == 80
+                            parsed_query = QdbPgwire.parse_statement(&body)
+                            if parsed_query.len() == 0
+                                QdbPgwire.error_response(fd, &"invalid or unsupported Parse message", &"0A000")
+                                ignore_until_sync = true
+                                ()
+                            else
+                                prepared_query = parsed_query
+                                QdbPgwire.send_message(fd, 49, &Bytes.new(0), 0)
+                                serving = true
+                                ()
+                        elsif kind.get_u8(0) == 66
+                            _ = QdbPgwire.handle_bind(fd, &body, &prepared_query, &mut portal_query, &mut portal_described, &mut session, &mut ignore_until_sync)
+                        elsif kind.get_u8(0) == 68
+                            if body.len() < 2 || body.get_u8(0) != 80 || body.get_u8(1) != 0 || portal_query.len() == 0
+                                QdbPgwire.error_response(fd, &"unsupported PostgreSQL Describe message", &"0A000")
+                                ignore_until_sync = true
+                            elsif session.failed
+                                QdbPgwire.error_response(fd, &"current transaction is aborted; issue ROLLBACK", &"25P02")
+                                ignore_until_sync = true
+                            else
+                                query_dir = data_dir.clone()
+                                if session.active
+                                    query_dir = session.transaction_root.clone()
+                                if QdbPgwire.describe_query(fd, &query_dir, &portal_query) == 0
+                                    portal_described = true
+                                else
+                                    session.fail()
+                                    ignore_until_sync = true
+                        elsif kind.get_u8(0) == 69
+                            if session.failed
+                                QdbPgwire.error_response(fd, &"current transaction is aborted; issue ROLLBACK", &"25P02")
+                                ignore_until_sync = true
+                            else
+                                query_dir = data_dir.clone()
+                                if session.active
+                                    query_dir = session.transaction_root.clone()
+                                if QdbPgwire.execute_query(fd, &query_dir, &portal_query, portal_described) != 0
+                                    session.fail()
+                                    ignore_until_sync = true
+                        else
+                            _ = QdbPgwire.unsupported_query(fd)
+                            _ = QdbPgwire.ready_status(fd, session.status())
+                            serving = true
+                            ()
+    if session.active
+        QdbStorageWriter.remove_tree(&session.transaction_root)
+    session.clear()
+    Fd.new(fd).close()
+    serving = false
+    ()
+
+static QdbPgwire.handle_bind(fd: Int, body: &Bytes, prepared_query: &String, portal_query: &mut String, portal_described: &mut Bool, session: &mut QdbPgSession, ignore_until_sync: &mut Bool) -> Int ! io, alloc
+    bound_query = QdbPgwire.bind_statement(body, prepared_query)
+    if bound_query.len() == 0
+        session.fail()
+        _ = QdbPgwire.error_response(fd, &"invalid or unsupported Bind message", &"0A000")
+        *ignore_until_sync = true
+    else
+        *portal_query = bound_query
+        *portal_described = false
+        _ = QdbPgwire.send_message(fd, 50, &Bytes.new(0), 0)
+    0
+
+static QdbPgwire.startup(fd: Int) -> Int ! io, alloc
+    accepted = false
+    while !accepted
+        header = Bytes.new(4)
+        if QdbPgwire.read_exact(fd, &mut header, 0, 4) != 0
+            return 1
+        length = QdbPgwire.get_i32(&header, 0)
+        if length < 8 || length > 1048576
+            return 1
+        packet = Bytes.new(length - 4)
+        if QdbPgwire.read_exact(fd, &mut packet, 0, length - 4) != 0
+            return 1
+        code = QdbPgwire.get_i32(&packet, 0)
+        if code == PG_SSL_REQUEST
+            no_tls = Bytes.new(1)
+            no_tls.set_u8(0, 78)
+            _ = QdbPgwire.write_all(fd, &no_tls, 1)
+            ()
+        elsif code == PG_PROTOCOL_V3
+            accepted = true
+            ()
+        else
+            return 1
+    QdbPgwire.auth_ok(fd)
+    QdbPgwire.parameter(fd, &"server_version", &"10.1.0")
+    QdbPgwire.parameter(fd, &"client_encoding", &"UTF8")
+    QdbPgwire.parameter(fd, &"DateStyle", &"ISO, MDY")
+    QdbPgwire.parameter(fd, &"TimeZone", &"UTC")
+    QdbPgwire.backend_key(fd)
+    QdbPgwire.ready(fd)
+    0
+
+static QdbPgwire.read_exact(fd: Int, bytes: &mut Bytes, offset: Int, count: Int) -> Int ! io
+    read = 0
+    while read < count
+        n = Fd.new(fd).read_timeout(bytes.ptr() + offset + read, count - read, 10000)
+        if n <= 0
+            return 1
+        read = read + n
+    0
+
+static QdbPgwire.write_all(fd: Int, bytes: &Bytes, count: Int) -> Int ! io
+    written = 0
+    while written < count
+        n = Fd.new(fd).write(bytes.ptr() + written, count - written)
+        if n <= 0
+            return 1
+        written = written + n
+    0
+
+static QdbPgwire.set_i16(bytes: &mut Bytes, offset: Int, value: Int) -> Int
+    bytes.set_u8(offset, (value >> 8) & 255)
+    bytes.set_u8(offset + 1, value & 255)
+    offset + 2
+
+static QdbPgwire.set_i32(bytes: &mut Bytes, offset: Int, value: Int) -> Int
+    bytes.set_u8(offset, (value >> 24) & 255)
+    bytes.set_u8(offset + 1, (value >> 16) & 255)
+    bytes.set_u8(offset + 2, (value >> 8) & 255)
+    bytes.set_u8(offset + 3, value & 255)
+    offset + 4
+
+static QdbPgwire.get_i32(bytes: &Bytes, offset: Int) -> Int
+    value = (bytes.get_u8(offset) << 24) | (bytes.get_u8(offset + 1) << 16) | (bytes.get_u8(offset + 2) << 8) | bytes.get_u8(offset + 3)
+    if value >= 2147483648
+        value - 4294967296
+    else
+        value
+
+static QdbPgwire.get_i16(bytes: &Bytes, offset: Int) -> Int
+    value = (bytes.get_u8(offset) << 8) | bytes.get_u8(offset + 1)
+    if value >= 32768
+        value - 65536
+    else
+        value
+
+static QdbPgwire.send_message(fd: Int, kind: Int, body: &Bytes, body_size: Int) -> Int ! io, alloc
+    packet = Bytes.new(body_size + 5)
+    packet.set_u8(0, kind)
+    QdbPgwire.set_i32(&mut packet, 1, body_size + 4)
+    if body_size > 0
+        offset = 0
+        while offset < body_size
+            packet.set_u8(offset + 5, body.get_u8(offset))
+            offset = offset + 1
+    QdbPgwire.write_all(fd, &packet, body_size + 5)
+
+static QdbPgwire.auth_ok(fd: Int) -> Int ! io, alloc
+    body = Bytes.new(4)
+    QdbPgwire.set_i32(&mut body, 0, 0)
+    QdbPgwire.send_message(fd, 82, &body, 4)
+
+static QdbPgwire.parameter(fd: Int, key: &String, value: &String) -> Int ! io, alloc
+    size = key.len() + value.len() + 2
+    body = Bytes.new(size)
+    body.write_str(0, key)
+    body.set_u8(key.len(), 0)
+    body.write_str(key.len() + 1, value)
+    body.set_u8(size - 1, 0)
+    QdbPgwire.send_message(fd, 83, &body, size)
+
+static QdbPgwire.backend_key(fd: Int) -> Int ! io, alloc
+    body = Bytes.new(8)
+    QdbPgwire.set_i32(&mut body, 0, 1)
+    QdbPgwire.set_i32(&mut body, 4, 1)
+    QdbPgwire.send_message(fd, 75, &body, 8)
+
+static QdbPgwire.ready(fd: Int) -> Int ! io, alloc
+    QdbPgwire.ready_status(fd, 73)
+
+static QdbPgwire.ready_status(fd: Int, status: Int) -> Int ! io, alloc
+    body = Bytes.new(1)
+    body.set_u8(0, status)
+    QdbPgwire.send_message(fd, 90, &body, 1)
+
+static QdbPgwire.unsupported_query(fd: Int) -> Int ! io, alloc
+    QdbPgwire.error_response(fd, &"PostgreSQL Wire message is not supported", &"0A000")
+
+static QdbPgwire.error_response(fd: Int, message: &String, sqlstate: &String) -> Int ! io, alloc
+    body = Bytes.new(message.len() + 40)
+    offset = 0
+    body.set_u8(offset, 83)
+    offset = offset + 1
+    body.write_str(offset, &"ERROR")
+    offset = offset + 5
+    body.set_u8(offset, 0)
+    offset = offset + 1
+    body.set_u8(offset, 86)
+    offset = offset + 1
+    body.write_str(offset, &"ERROR")
+    offset = offset + 5
+    body.set_u8(offset, 0)
+    offset = offset + 1
+    body.set_u8(offset, 67)
+    offset = offset + 1
+    body.write_str(offset, sqlstate)
+    offset = offset + sqlstate.len()
+    body.set_u8(offset, 0)
+    offset = offset + 1
+    body.set_u8(offset, 77)
+    offset = offset + 1
+    body.write_str(offset, message)
+    offset = offset + message.len()
+    body.set_u8(offset, 0)
+    offset = offset + 1
+    body.set_u8(offset, 0)
+    sent = QdbPgwire.send_message(fd, 69, &body, offset + 1)
+    if sent != 0
+        return sent
+    1
+
+static QdbPgwire.empty_query(fd: Int) -> Int ! io, alloc
+    QdbPgwire.send_message(fd, 73, &Bytes.new(0), 0)
+
+static QdbPgwire.simple_query(fd: Int, data_dir: &String, session: &mut QdbPgSession, sql: &String) -> Int ! io, alloc
+    statements = QdbPgwire.split_statements(sql)
+    if statements.len() == 0
+        return QdbPgwire.empty_query(fd)
+    if session.active
+        return QdbPgwire.session_query(fd, data_dir, session, &statements)
+    if QdbPgwire.transaction_batch(&statements)
+        return QdbPgwire.run_transaction_batch(fd, data_dir, session, &statements)
+    if QdbPgwire.equals_keyword(&statements.get(0), &d"begin") || QdbPgwire.equals_keyword(&statements.get(0), &d"begin transaction")
+        return QdbPgwire.begin_session_transaction(fd, data_dir, session, &statements)
+    if statements.len() != 1
+        return QdbPgwire.run_implicit_batch(fd, data_dir, &statements)
+    QdbPgwire.run_sql_statement(fd, data_dir, &statements.get(0), true)
+
+static QdbPgwire.session_query(fd: Int, data_dir: &String, session: &mut QdbPgSession, statements: &List[String]) -> Int ! io, alloc
+    if statements.len() == 1 && (QdbPgwire.equals_keyword(&statements.get(0), &d"rollback") || QdbPgwire.equals_keyword(&statements.get(0), &d"rollback transaction"))
+        root = session.transaction_root.clone()
+        QdbStorageWriter.remove_tree(&root)
+        session.clear()
+        return QdbPgwire.command_complete(fd, &d"ROLLBACK")
+    if statements.len() == 1 && (QdbPgwire.equals_keyword(&statements.get(0), &d"commit") || QdbPgwire.equals_keyword(&statements.get(0), &d"commit transaction"))
+        if session.failed
+            root = session.transaction_root.clone()
+            QdbStorageWriter.remove_tree(&root)
+            session.clear()
+            return QdbPgwire.error_response(fd, &"current transaction is aborted and was rolled back", &"25P02")
+        return QdbPgwire.commit_session_transaction(fd, data_dir, session)
+    if session.failed
+        return QdbPgwire.error_response(fd, &"current transaction is aborted; issue ROLLBACK", &"25P02")
+    index = 0
+    while index < statements.len()
+        statement = statements.get(index)
+        if QdbPgwire.equals_keyword(&statement, &d"begin") || QdbPgwire.equals_keyword(&statement, &d"begin transaction") || QdbPgwire.equals_keyword(&statement, &d"commit") || QdbPgwire.equals_keyword(&statement, &d"commit transaction") || QdbPgwire.equals_keyword(&statement, &d"rollback") || QdbPgwire.equals_keyword(&statement, &d"rollback transaction")
+            session.fail()
+            return QdbPgwire.error_response(fd, &"transaction controls must be sent as separate commands", &"25001")
+        if QdbPgwire.run_sql_statement(fd, &session.transaction_root, &statement, true) != 0
+            session.fail()
+            return 1
+        index = index + 1
+    0
+
+static QdbPgwire.begin_session_transaction(fd: Int, data_dir: &String, session: &mut QdbPgSession, statements: &List[String]) -> Int ! io, alloc
+    if statements.len() > 1
+        index = 1
+        while index < statements.len()
+            last = index == statements.len() - 1
+            statement = statements.get(index)
+            if last && (QdbPgwire.equals_keyword(&statement, &d"commit") || QdbPgwire.equals_keyword(&statement, &d"commit transaction") || QdbPgwire.equals_keyword(&statement, &d"rollback") || QdbPgwire.equals_keyword(&statement, &d"rollback transaction"))
+                return QdbPgwire.error_response(fd, &"use a single BEGIN message or the supported atomic transaction batch", &"0A000")
+            index = index + 1
+    if QdbDatabasePublish.recover(data_dir) < 0
+        return QdbPgwire.error_response(fd, &"cannot recover interrupted database publication", &"58000")
+    nonce = uptime_ms().to_str()
+    root = data_dir + "/.qdb-sal-session-txn-" + nonce
+    stage_db = root + "/db"
+    source_db = data_dir + "/db"
+    source_exists = Path.new(source_db.clone()).is_dir() != 0
+    if Path.new(root.clone()).mkdir() != 0
+        return QdbPgwire.error_response(fd, &"cannot create transaction staging directory", &"58000")
+    if source_exists
+        copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+        if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+            QdbStorageWriter.remove_tree(&root)
+            return QdbPgwire.error_response(fd, &"cannot copy database into transaction staging", &"58000")
+    elsif Path.new(stage_db.clone()).mkdir() != 0
+        QdbStorageWriter.remove_tree(&root)
+        return QdbPgwire.error_response(fd, &"cannot create staged database", &"58000")
+    session.begin(root)
+    if statements.len() == 1
+        return QdbPgwire.command_complete(fd, &d"BEGIN")
+    index = 1
+    while index < statements.len()
+        if QdbPgwire.run_sql_statement(fd, &session.transaction_root, &statements.get(index), true) != 0
+            session.fail()
+            return 1
+        index = index + 1
+    0
+
+static QdbPgwire.commit_session_transaction(fd: Int, data_dir: &String, session: &mut QdbPgSession) -> Int ! io, alloc
+    root = session.transaction_root.clone()
+    if QdbDatabasePublish(data_dir.clone(), root.clone()).publish() < 0
+        QdbStorageWriter.remove_tree(&root)
+        session.clear()
+        return QdbPgwire.error_response(fd, &"cannot publish transaction database", &"58000")
+    session.clear()
+    QdbPgwire.command_complete(fd, &d"COMMIT")
+
+static QdbPgwire.transaction_batch(statements: &List[String]) -> Bool ! alloc
+    if statements.len() < 2
+        return false
+    first = statements.get(0)
+    last = statements.get(statements.len() - 1)
+    begins = QdbPgwire.equals_keyword(&first, &d"begin") || QdbPgwire.equals_keyword(&first, &d"begin transaction")
+    ends = QdbPgwire.equals_keyword(&last, &d"commit") || QdbPgwire.equals_keyword(&last, &d"commit transaction") || QdbPgwire.equals_keyword(&last, &d"rollback") || QdbPgwire.equals_keyword(&last, &d"rollback transaction")
+    begins && ends
+
+static QdbPgwire.run_implicit_batch(fd: Int, data_dir: &String, statements: &List[String]) -> Int ! io, alloc
+    index = 0
+    while index < statements.len()
+        statement = statements.get(index)
+        if QdbPgwire.equals_keyword(&statement, &d"begin") || QdbPgwire.equals_keyword(&statement, &d"begin transaction") || QdbPgwire.equals_keyword(&statement, &d"commit") || QdbPgwire.equals_keyword(&statement, &d"commit transaction") || QdbPgwire.equals_keyword(&statement, &d"rollback") || QdbPgwire.equals_keyword(&statement, &d"rollback transaction")
+            return QdbPgwire.error_response(fd, &"explicit transaction controls in a multi-statement query are unsupported", &"0A000")
+        index = index + 1
+    if QdbDatabasePublish.recover(data_dir) < 0
+        return QdbPgwire.error_response(fd, &"cannot recover interrupted database publication", &"58000")
+    nonce = uptime_ms().to_str()
+    stage_root = data_dir + "/.qdb-sal-implicit-txn-" + nonce
+    stage_db = stage_root + "/db"
+    source_db = data_dir + "/db"
+    source_exists = Path.new(source_db.clone()).is_dir() != 0
+    if Path.new(stage_root.clone()).mkdir() != 0
+        return QdbPgwire.error_response(fd, &"cannot create implicit transaction staging directory", &"58000")
+    if source_exists
+        copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+        if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+            QdbStorageWriter.remove_tree(&stage_root)
+            return QdbPgwire.error_response(fd, &"cannot copy database into implicit transaction staging", &"58000")
+    elsif Path.new(stage_db.clone()).mkdir() != 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return QdbPgwire.error_response(fd, &"cannot create staged implicit transaction database", &"58000")
+    index = 0
+    while index < statements.len()
+        if QdbPgwire.run_sql_statement(fd, &stage_root, &statements.get(index), true) != 0
+            QdbStorageWriter.remove_tree(&stage_root)
+            return -1
+        index = index + 1
+    if QdbDatabasePublish(data_dir.clone(), stage_root.clone()).publish() < 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return QdbPgwire.error_response(fd, &"cannot publish implicit transaction database", &"58000")
+    0
+
+static QdbPgwire.equals_keyword(text: &String, expected: &String) -> Bool
+    if text.len() != expected.len()
+        return false
+    index = 0
+    while index < text.len()
+        actual = text.char(index)
+        if actual >= 65 && actual <= 90
+            actual = actual + 32
+        if actual != expected.char(index)
+            return false
+        index = index + 1
+    true
+
+static QdbPgwire.starts_keyword(text: &String, expected: &String) -> Bool
+    if text.len() < expected.len()
+        return false
+    index = 0
+    while index < expected.len()
+        actual = text.char(index)
+        if actual >= 65 && actual <= 90
+            actual = actual + 32
+        if actual != expected.char(index)
+            return false
+        index = index + 1
+    text.len() == expected.len() || QdbPgwire.sql_space(text.char(expected.len()))
+
+static QdbPgwire.split_statements(sql: &String) -> List[String] ! alloc
+    statements = List.new[String]()
+    start = 0
+    index = 0
+    in_string = false
+    while index < sql.len()
+        character = sql.char(index)
+        if character == 39
+            if in_string && index + 1 < sql.len() && sql.char(index + 1) == 39
+                index = index + 2
+            else
+                in_string = !in_string
+                index = index + 1
+        elsif character == 59 && !in_string
+            statement = QdbPgwire.trim_statement(sql, start, index)
+            if statement.len() > 0
+                statements.push(statement)
+            start = index + 1
+            index = index + 1
+        else
+            index = index + 1
+    statement = QdbPgwire.trim_statement(sql, start, sql.len())
+    if statement.len() > 0
+        statements.push(statement)
+    statements
+
+static QdbPgwire.trim_statement(sql: &String, start: Int, end: Int) -> String ! alloc
+    left = start
+    right = end
+    while left < right && QdbPgwire.sql_space(sql.char(left))
+        left = left + 1
+    while right > left && QdbPgwire.sql_space(sql.char(right - 1))
+        right = right - 1
+    sql.slice(left, right)
+
+static QdbPgwire.sql_space(character: Int) -> Bool
+    character == 32 || character == 9 || character == 10 || character == 13
+
+static QdbPgwire.run_transaction_batch(fd: Int, data_dir: &String, session: &mut QdbPgSession, statements: &List[String]) -> Int ! io, alloc
+    if QdbDatabasePublish.recover(data_dir) < 0
+        return QdbPgwire.error_response(fd, &"cannot recover interrupted database publication", &"58000")
+    index = 1
+    while index < statements.len() - 1
+        statement = statements.get(index)
+        if QdbPgwire.equals_keyword(&statement, &d"begin") || QdbPgwire.equals_keyword(&statement, &d"begin transaction") || QdbPgwire.equals_keyword(&statement, &d"commit") || QdbPgwire.equals_keyword(&statement, &d"commit transaction") || QdbPgwire.equals_keyword(&statement, &d"rollback") || QdbPgwire.equals_keyword(&statement, &d"rollback transaction")
+            return QdbPgwire.error_response(fd, &"nested transaction controls are unsupported", &"0A000")
+        index = index + 1
+    nonce = uptime_ms().to_str()
+    stage_root = data_dir + "/.qdb-sal-txn-" + nonce
+    stage_db = stage_root + "/db"
+    source_db = data_dir + "/db"
+    source_exists = Path.new(source_db.clone()).is_dir() != 0
+    if Path.new(stage_root.clone()).mkdir() != 0
+        return QdbPgwire.error_response(fd, &"cannot create transaction staging directory", &"58000")
+    if source_exists
+        copied = spawn_io_4(&d"/bin/cp", &d"-a", &source_db, &stage_db, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+        if copied < 0 || Wait.from_raw(wait_pid(copied)).exit_code() != 0
+            QdbStorageWriter.remove_tree(&stage_root)
+            return QdbPgwire.error_response(fd, &"cannot copy database into transaction staging", &"58000")
+    elsif Path.new(stage_db.clone()).mkdir() != 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return QdbPgwire.error_response(fd, &"cannot create staged database", &"58000")
+    if QdbPgwire.command_complete(fd, &d"BEGIN") != 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return 1
+    index = 1
+    while index < statements.len() - 1
+        if QdbPgwire.run_transaction_statement(fd, &stage_root, &statements.get(index), true) != 0
+            session.begin(stage_root.clone())
+            session.fail()
+            return -1
+        index = index + 1
+    final = statements.get(statements.len() - 1)
+    if QdbPgwire.equals_keyword(&final, &d"rollback") || QdbPgwire.equals_keyword(&final, &d"rollback transaction")
+        QdbStorageWriter.remove_tree(&stage_root)
+        return QdbPgwire.command_complete(fd, &d"ROLLBACK")
+    if QdbDatabasePublish(data_dir.clone(), stage_root.clone()).publish() < 0
+        QdbStorageWriter.remove_tree(&stage_root)
+        return QdbPgwire.error_response(fd, &"cannot publish transaction database", &"58000")
+    QdbPgwire.command_complete(fd, &d"COMMIT")
+
+static QdbPgwire.run_transaction_statement(fd: Int, data_dir: &String, sql: &String, send_complete: Bool) -> Int ! io, alloc
+    if QdbPgwire.starts_keyword(sql, &d"create") || QdbPgwire.starts_keyword(sql, &d"insert") || QdbPgwire.starts_keyword(sql, &d"alter")
+        return QdbPgwire.run_sql_statement(fd, data_dir, sql, send_complete)
+    if QdbPgwire.starts_keyword(sql, &d"drop")
+        match QdbSqlDrop.parse(sql)
+            SqlDropError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+            SqlDropParsed(table_name, if_exists) =>
+                err = QdbServer.ensure_table_not_referenced(data_dir, &table_name)
+                if err.message.len() == 0
+                    err = QdbStorageWriter.drop_table(data_dir, &table_name, if_exists)
+                if err.message.len() == 0
+                    err = QdbSchemaCatalog.remove_table(data_dir, &table_name)
+                if err.message.len() > 0
+                    QdbPgwire.sql_error(fd, &err.message, &"42P01")
+                elsif send_complete
+                    QdbPgwire.command_complete(fd, &d"DROP TABLE")
+                else
+                    0
+            SqlDropNotDrop => QdbPgwire.sql_error(fd, &"unsupported transaction statement", &"0A000")
+    elsif QdbPgwire.starts_keyword(sql, &d"delete") || QdbPgwire.starts_keyword(sql, &d"update")
+        match QdbSqlMutation.parse(sql)
+            SqlMutationError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+            SqlMutationParsed(table_name, delete, names, values, predicates, returning) =>
+                QdbPgwire.mutate_transaction_rows(fd, data_dir, &table_name, delete, &names, &values, &predicates, &returning, send_complete)
+            SqlMutationNotMutation => QdbPgwire.sql_error(fd, &"unsupported transaction statement", &"0A000")
+    else
+        QdbPgwire.run_sql_statement(fd, data_dir, sql, send_complete)
+
+static QdbPgwire.mutate_transaction_rows(fd: Int, data_dir: &String, table_name: &String, delete: Bool, names: &List[String], values: &List[Scalar], predicates: &List[SqlMutationPredicate], returning: &List[String], send_complete: Bool) -> Int ! io, alloc
+    if returning.len() > 0
+        if delete
+            return QdbPgwire.run_delete_returning(fd, data_dir, table_name, predicates, returning, send_complete)
+        return QdbPgwire.run_update_returning(fd, data_dir, table_name, names, values, predicates, returning, send_complete)
+    match open_table(data_dir, table_name)
+        TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+        TableOk(before) =>
+            err = QdbServer.mutate_rows(data_dir, table_name, delete, names, values, predicates)
+            if err.message.len() > 0
+                QdbPgwire.sql_error(fd, &err.message, &"22000")
+            else
+                match open_table(data_dir, table_name)
+                    TableError(open_error) => QdbPgwire.sql_error(fd, &open_error.message, &"58000")
+                    TableOk(after) =>
+                        if send_complete
+                            tag = if delete
+                                "DELETE " + (before.row_count - after.row_count).to_str()
+                            else
+                                "UPDATE " + QdbPgwire.count_matching_rows(&before, &predicates).to_str()
+                            QdbPgwire.command_complete(fd, &tag)
+                        else
+                            0
+
+static QdbPgwire.run_sql_statement(fd: Int, data_dir: &String, sql: &String, send_complete: Bool) -> Int ! io, alloc
+    quoted_normalized = QdbPgwire.normalize_quoted_identifiers(sql)
+    normalized = QdbPgwire.normalize_limit_offset(&quoted_normalized)
+    if normalized.len() == 0 && sql.len() > 0
+        return QdbPgwire.sql_error(fd, &"invalid quoted identifier", &"42601")
+    QdbPgwire.run_sql_statement_normalized(fd, data_dir, &normalized, send_complete)
+
+static QdbPgwire.run_sql_statement_normalized(fd: Int, data_dir: &String, sql: &String, send_complete: Bool) -> Int ! io, alloc
+    if sql.len() == 0
+        return QdbPgwire.empty_query(fd)
+    count_source = QdbPgwire.count_star_source(sql)
+    if count_source.len() > 0
+        return QdbPgwire.run_count_star(fd, data_dir, &count_source, true)
+    pluck_result = match QdbPgwire.parse_json_pluck(sql)
+        PgJsonPluckError(err) => QdbPgwire.sql_error(fd, &err, &"0A000")
+        PgJsonPluckParsed(inner, column) => QdbPgwire.run_json_pluck(fd, data_dir, &inner, &column, true)
+        PgJsonPluckNotPluck => -2
+    if pluck_result != -2
+        return pluck_result
+    with_many_result = match QdbPgwire.parse_json_with_many(sql)
+        PgJsonWithManyError(err) => QdbPgwire.sql_error(fd, &err, &"0A000")
+        PgJsonWithManyParsed(inner, child, foreign_key, key, aggregate) => QdbPgwire.run_json_with_many(fd, data_dir, &inner, &child, &foreign_key, &key, aggregate, true)
+        PgJsonWithManyNotQuery => -2
+    if with_many_result != -2
+        return with_many_result
+    returning_source = QdbPgwire.json_returning_source(sql)
+    if returning_source.len() > 0
+        return QdbPgwire.run_json_returning(fd, data_dir, &returning_source, true)
+    json_select_source = QdbPgwire.json_select_source(sql)
+    if json_select_source.len() > 0
+        return QdbPgwire.run_json_select(fd, data_dir, &json_select_source, QdbPgwire.json_select_aggregate(sql), true)
+    if_not_exists_prefix = QdbPgwire.create_if_not_exists_prefix(sql)
+    if_not_exists = false
+    if if_not_exists_prefix > 0
+        if_not_exists = true
+    create_sql = if if_not_exists_prefix > 0
+        "CREATE TABLE " + sql.slice(if_not_exists_prefix, sql.len())
+    else
+        sql.clone()
+    alter_result = QdbPgwire.parse_alter_if_statement(sql)
+    match alter_result
+        SqlAlterParsed(table_name, column, option, if_not_exists) =>
+            alter_error = QdbServer.alter_add_column(data_dir, &table_name, &column, &option, if_not_exists)
+            if alter_error.message.len() > 0
+                QdbPgwire.sql_error(fd, &alter_error.message, &"22000")
+            elsif send_complete
+                QdbPgwire.command_complete(fd, &d"OK")
+            else
+                0
+        SqlAlterConstraintParsed(table_name, constraint_name, column_name, kind) =>
+            alter_error = QdbServer.alter_add_constraint(data_dir, &table_name, &constraint_name, &column_name, &kind)
+            if alter_error.message.len() > 0
+                QdbPgwire.sql_error(fd, &alter_error.message, &"22000")
+            elsif send_complete
+                QdbPgwire.command_complete(fd, &d"OK")
+            else
+                0
+        SqlAlterForeignKeyParsed(table_name, constraint_name, column_name, parent_table, parent_column, on_delete, on_update) =>
+            alter_error = QdbServer.alter_add_foreign_key(data_dir, &table_name, &constraint_name, &column_name, &parent_table, &parent_column, on_delete, on_update)
+            if alter_error.message.len() > 0
+                QdbPgwire.sql_error(fd, &alter_error.message, &"22000")
+            elsif send_complete
+                QdbPgwire.command_complete(fd, &d"OK")
+            else
+                0
+        SqlAlterDropConstraintParsed(table_name, constraint_name, if_exists) =>
+            alter_error = QdbServer.alter_drop_constraint(data_dir, &table_name, &constraint_name, if_exists)
+            if alter_error.message.len() > 0
+                QdbPgwire.sql_error(fd, &alter_error.message, &"22000")
+            elsif send_complete
+                QdbPgwire.command_complete(fd, &d"OK")
+            else
+                0
+        SqlAlterError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+        SqlAlterNotAlter =>
+            match QdbSqlCreate.parse(&create_sql)
+                SqlCreateError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+                SqlCreateParsed(table_name, columns, options) => QdbPgwire.create_table(fd, data_dir, &table_name, &columns, &options, if_not_exists, send_complete)
+                SqlCreateNotCreate =>
+                    match QdbSqlInsert.parse(sql)
+                        SqlInsertError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+                        SqlInsertParsed(table_name, columns, values, has_columns) =>
+                            insert_error = QdbServer.insert_values(data_dir, &table_name, &columns, &values, has_columns)
+                            if insert_error.message.len() > 0
+                                QdbPgwire.sql_error(fd, &insert_error.message, &"22000")
+                            elsif send_complete
+                                QdbPgwire.command_complete(fd, &d"INSERT 0 1")
+                            else
+                                0
+                        SqlInsertParsedMany(table_name, columns, rows, has_columns) =>
+                            insert_error = QdbServer.insert_many_values(data_dir, &table_name, &columns, &rows, has_columns)
+                            if insert_error.message.len() > 0
+                                QdbPgwire.sql_error(fd, &insert_error.message, &"22000")
+                            elsif send_complete
+                                QdbPgwire.command_complete(fd, &("INSERT 0 " + rows.len().to_str()))
+                            else
+                                0
+                        SqlInsertNotInsert => QdbPgwire.run_mutation_or_query(fd, data_dir, sql, send_complete)
+
+static QdbPgwire.parse_alter_if_statement(sql: &String) -> SqlAlterResult ! alloc
+    position = QdbSqlAlter.skip_space(sql, 0)
+    if QdbSqlAlter.keyword_at(sql, position, &d"alter")
+        QdbSqlAlter.parse(sql)
+    else
+        SqlAlterNotAlter
+
+static QdbPgwire.json_returning_source(sql: &String) -> String ! alloc
+    prefix = d""
+    alias = d""
+    if sql.len() >= 13 && sql.slice(0, 13).eq(&d"WITH ins AS (") != 0
+        prefix = d"WITH ins AS ("
+        alias = d"ins"
+    elsif sql.len() >= 13 && sql.slice(0, 13).eq(&d"WITH upd AS (") != 0
+        prefix = d"WITH upd AS ("
+        alias = d"upd"
+    elsif sql.len() >= 11 && sql.slice(0, 11).eq(&d"WITH w AS (") != 0
+        prefix = d"WITH w AS ("
+        alias = d"w"
+    else
+        return d""
+    depth = 1
+    index = prefix.len()
+    in_string = false
+    while index < sql.len() && depth > 0
+        character = sql.char(index)
+        if character == 39
+            if in_string && index + 1 < sql.len() && sql.char(index + 1) == 39
+                index = index + 1
+            else
+                in_string = !in_string
+        elsif !in_string && character == 40
+            depth = depth + 1
+        elsif !in_string && character == 41
+            depth = depth - 1
+        index = index + 1
+    if depth != 0
+        return d""
+    inner = QdbPgwire.trim_sql(&sql.slice(prefix.len(), index - 1))
+    tail = QdbPgwire.trim_sql(&sql.slice(index, sql.len()))
+    expected_tail = "SELECT to_jsonb(" + alias + ")::text FROM " + alias
+    if tail.eq(&expected_tail) == 0 && tail.eq(&(expected_tail + ";")) == 0
+        return d""
+    suffix = d" RETURNING *"
+    if inner.len() < suffix.len() || inner.slice(inner.len() - suffix.len(), inner.len()).eq(&suffix) == 0
+        return d""
+    dml = QdbPgwire.trim_sql(&inner.slice(0, inner.len() - suffix.len()))
+    normalized = QdbPgwire.normalize_quoted_identifiers(&dml)
+    insert = sql_keyword_at(&normalized, 0, &d"insert")
+    update = sql_keyword_at(&normalized, 0, &d"update")
+    delete = sql_keyword_at(&normalized, 0, &d"delete")
+    if (alias.eq(&d"ins") != 0 && insert) || (alias.eq(&d"upd") != 0 && update) || (alias.eq(&d"w") != 0 && (insert || update || delete))
+        normalized
+    else
+        d""
+
+static QdbPgwire.json_select_aggregate(sql: &String) -> Bool ! alloc
+    prefix = d"SELECT coalesce(jsonb_agg(t), '[]'::jsonb)::text FROM ("
+    sql.len() >= prefix.len() && sql.slice(0, prefix.len()).eq(&prefix) != 0
+
+static QdbPgwire.json_select_source(sql: &String) -> String ! alloc
+    aggregate = QdbPgwire.json_select_aggregate(sql)
+    prefix = if aggregate
+        d"SELECT coalesce(jsonb_agg(t), '[]'::jsonb)::text FROM ("
+    else
+        d"SELECT to_jsonb(t)::text FROM ("
+    if sql.len() < prefix.len() || sql.slice(0, prefix.len()).eq(&prefix) == 0
+        return d""
+    depth = 1
+    index = prefix.len()
+    in_string = false
+    while index < sql.len() && depth > 0
+        character = sql.char(index)
+        if character == 39
+            if in_string && index + 1 < sql.len() && sql.char(index + 1) == 39
+                index = index + 1
+            else
+                in_string = !in_string
+        elsif !in_string && character == 40
+            depth = depth + 1
+        elsif !in_string && character == 41
+            depth = depth - 1
+        index = index + 1
+    if depth != 0
+        return d""
+    tail = QdbPgwire.trim_sql(&sql.slice(index, sql.len()))
+    tail_ok = tail.eq(&d"t") != 0 || tail.eq(&d"as t") != 0
+    if !aggregate
+        tail_ok = tail_ok || tail.eq(&d"t LIMIT 1") != 0 || tail.eq(&d"as t LIMIT 1") != 0
+    if !tail_ok
+        return d""
+    QdbPgwire.trim_sql(&sql.slice(prefix.len(), index - 1))
+
+static QdbPgwire.parse_json_pluck(sql: &String) -> PgJsonPluckResult ! alloc
+    normalized = QdbPgwire.normalize_quoted_identifiers(sql)
+    prefix = d"SELECT coalesce(jsonb_agg(x."
+    if normalized.len() < prefix.len() || !QdbPgwire.ascii_prefix_ci(&normalized, 0, &prefix)
+        return PgJsonPluckNotPluck
+    position = prefix.len()
+    parsed_column = sql_identifier(&normalized, &mut position)
+    column = match parsed_column
+        SqlIdentifierValue(value) => value
+        SqlIdentifierError => d""
+    if column.len() == 0
+        return PgJsonPluckError(d"unsupported JSON pluck wrapper")
+    QdbPgwire.skip_sql_space(&normalized, &mut position)
+    middle = d"), '[]'::jsonb)::text FROM ("
+    if !QdbPgwire.ascii_prefix_ci(&normalized, position, &middle)
+        return PgJsonPluckError(d"unsupported JSON pluck wrapper")
+    position = position + middle.len()
+    start = position
+    depth = 1
+    in_string = false
+    while position < normalized.len() && depth > 0
+        character = normalized.char(position)
+        if character == 39
+            if in_string && position + 1 < normalized.len() && normalized.char(position + 1) == 39
+                position = position + 1
+            else
+                in_string = !in_string
+        elsif !in_string && character == 40
+            depth = depth + 1
+        elsif !in_string && character == 41
+            depth = depth - 1
+        position = position + 1
+    if depth != 0
+        return PgJsonPluckError(d"unsupported JSON pluck wrapper")
+    tail = QdbPgwire.trim_sql(&normalized.slice(position, normalized.len()))
+    if !tail.eq(&d"x") && !tail.eq(&d"as x") && !tail.eq(&d"x;") && !tail.eq(&d"as x;")
+        return PgJsonPluckError(d"unsupported JSON pluck wrapper")
+    PgJsonPluckParsed(QdbPgwire.trim_sql(&normalized.slice(start, position - 1)), column)
+
+static QdbPgwire.parse_json_with_many(sql: &String) -> PgJsonWithManyResult ! alloc
+    normalized = QdbPgwire.normalize_quoted_identifiers(sql)
+    inner = QdbPgwire.json_select_source(&normalized)
+    if inner.len() == 0
+        return PgJsonWithManyNotQuery
+    if inner.index_of(&d"jsonb_agg(c)") < 0
+        return PgJsonWithManyNotQuery
+    position = 7
+    depth = 0
+    in_string = false
+    from_at = -1
+    comma_at = -1
+    while position < inner.len() && from_at < 0
+        character = inner.char(position)
+        if character == 39
+            if in_string && position + 1 < inner.len() && inner.char(position + 1) == 39
+                position = position + 1
+            else
+                in_string = !in_string
+        elsif !in_string && character == 40
+            depth = depth + 1
+        elsif !in_string && character == 41
+            depth = depth - 1
+        elsif !in_string && depth == 0 && character == 44 && comma_at < 0
+            comma_at = position
+        elsif !in_string && depth == 0 && sql_keyword_at(&inner, position, &d"from")
+            from_at = position
+        position = position + 1
+    if from_at < 0 || comma_at < 0 || comma_at >= from_at
+        return PgJsonWithManyError(d"unsupported Seawater with_many projection")
+    first_projection = QdbPgwire.trim_sql(&inner.slice(7, comma_at))
+    if first_projection.eq(&d"t.*") == 0
+        return PgJsonWithManyError(d"unsupported Seawater with_many projection")
+    extra = QdbPgwire.trim_sql(&inner.slice(comma_at + 1, from_at))
+    expression = d"coalesce((select jsonb_agg(c) from "
+    if !QdbPgwire.ascii_prefix_ci(&extra, 0, &expression)
+        return PgJsonWithManyError(d"unsupported Seawater with_many expression")
+    position = expression.len()
+    parsed_child = sql_identifier(&extra, &mut position)
+    child = match parsed_child
+        SqlIdentifierValue(value) => value
+        SqlIdentifierError => d""
+    position = QdbPgwire.consume_sql_word(&extra, position, &d"c")
+    if child.len() == 0 || position < 0
+        return PgJsonWithManyError(d"unsupported Seawater with_many child reference")
+    position = QdbPgwire.consume_sql_word(&extra, position, &d"where")
+    if position < 0
+        return PgJsonWithManyError(d"unsupported Seawater with_many child reference")
+    QdbPgwire.skip_sql_space(&extra, &mut position)
+    if position >= extra.len() || extra.char(position) != 99
+        return PgJsonWithManyError(d"unsupported Seawater with_many child reference")
+    position = position + 1
+    QdbPgwire.skip_sql_space(&extra, &mut position)
+    if position >= extra.len() || extra.char(position) != 46
+        return PgJsonWithManyError(d"unsupported Seawater with_many child reference")
+    position = position + 1
+    parsed_fk = sql_identifier(&extra, &mut position)
+    foreign_key = match parsed_fk
+        SqlIdentifierValue(value) => value
+        SqlIdentifierError => d""
+    QdbPgwire.skip_sql_space(&extra, &mut position)
+    if foreign_key.len() == 0 || position >= extra.len() || extra.char(position) != 61
+        return PgJsonWithManyError(d"unsupported Seawater with_many predicate")
+    position = position + 1
+    QdbPgwire.skip_sql_space(&extra, &mut position)
+    if position >= extra.len() || extra.char(position) != 116
+        return PgJsonWithManyError(d"unsupported Seawater with_many parent reference")
+    position = position + 1
+    QdbPgwire.skip_sql_space(&extra, &mut position)
+    if position >= extra.len() || extra.char(position) != 46
+        return PgJsonWithManyError(d"unsupported Seawater with_many parent reference")
+    position = position + 1
+    parsed_parent_key = sql_identifier(&extra, &mut position)
+    parent_key = match parsed_parent_key
+        SqlIdentifierValue(value) => value
+        SqlIdentifierError => d""
+    if parent_key.eq(&d"id") == 0
+        return PgJsonWithManyError(d"Seawater with_many currently requires parent id")
+    suffix = d"), '[]'::jsonb) as "
+    if !QdbPgwire.ascii_prefix_ci(&extra, position, &suffix)
+        return PgJsonWithManyError(d"unsupported Seawater with_many aggregate suffix")
+    position = position + suffix.len()
+    parsed_key = sql_identifier(&extra, &mut position)
+    key = match parsed_key
+        SqlIdentifierValue(value) => value
+        SqlIdentifierError => d""
+    if key.len() == 0 || QdbPgwire.trim_sql(&extra.slice(position, extra.len())).len() > 0
+        return PgJsonWithManyError(d"unsupported Seawater with_many JSON key")
+    aggregate = QdbPgwire.json_select_aggregate(&normalized)
+    PgJsonWithManyParsed("SELECT * " + inner.slice(from_at, inner.len()), child, foreign_key, key, aggregate)
+
+static QdbPgwire.consume_sql_word(sql: &String, position: Int, word: &String) -> Int ! alloc
+    QdbPgwire.skip_sql_space(sql, &mut position)
+    if !QdbPgwire.ascii_prefix_ci(sql, position, word)
+        return -1
+    word_end = position + word.len()
+    if word_end < sql.len() && sql_ident_continue(sql.char(word_end))
+        return -1
+    word_end
+
+static QdbPgwire.run_json_with_many(fd: Int, data_dir: &String, base_sql: &String, child_name: &String, foreign_key: &String, json_key: &String, aggregate: Bool, send_description: Bool) -> Int ! io, alloc
+    normalized_base = QdbPgwire.normalize_quoted_identifiers(base_sql)
+    normalized_base = QdbPgwire.strip_seawater_alias(&normalized_base)
+    match SqlQuery.parse(&normalized_base)
+        SqlQueryParseError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+        SqlQueryParsed(query) =>
+            if !query.select_all
+                return QdbPgwire.sql_error(fd, &"Seawater with_many requires a SELECT * parent query", &"0A000")
+            match open_table(data_dir, &query.table_name)
+                TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+                TableOk(parent_table) =>
+                    parent_labels = List.new[String]()
+                    index = 0
+                    while index < parent_table.meta.columns.len()
+                        parent_labels.push(parent_table.meta.columns.get(index).name.clone())
+                        index = index + 1
+                    parent_id_exists = false
+                    index = 0
+                    while index < parent_labels.len()
+                        if parent_labels.get(index).eq(&d"id") != 0
+                            parent_id_exists = true
+                        index = index + 1
+                    if !parent_id_exists
+                        return QdbPgwire.sql_error(fd, &"with_many parent query requires an id column", &"0A000")
+                    expanded_parent = QdbPgwire.expand_json_select(&normalized_base, &parent_table)
+                    match query.run_json(data_dir, &expanded_parent)
+                        SqlQueryRunError(err) => QdbPgwire.sql_error(fd, &err.message, &"22000")
+                        SqlQueryOutput(parent_envelope) =>
+                            match QdbPgwire.json_dataset_rows(&parent_envelope, &parent_labels)
+                                PgJsonDatasetError(err) => QdbPgwire.sql_error(fd, &err, &"58000")
+                                PgJsonDataset(parent_rows) =>
+                                    match open_table(data_dir, child_name)
+                                        TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+                                        TableOk(child_table) =>
+                                            child_labels = List.new[String]()
+                                            foreign_key_exists = false
+                                            index = 0
+                                            while index < child_table.meta.columns.len()
+                                                child_column = child_table.meta.columns.get(index).name.clone()
+                                                child_labels.push(child_column.clone())
+                                                if child_column.eq(foreign_key) != 0
+                                                    foreign_key_exists = true
+                                                index = index + 1
+                                            if !foreign_key_exists
+                                                return QdbPgwire.sql_error(fd, &("column `" + foreign_key + "` does not exist"), &"42703")
+                                            output_rows = List.new[String]()
+                                            parent_index = 0
+                                            failure = d""
+                                            while parent_index < parent_rows.len() && failure.len() == 0
+                                                parent = parent_rows.get(parent_index)
+                                                id_json = QdbPgwire.json_object_field(&parent, &d"id")
+                                                id_literal = QdbPgwire.json_integer_sql_literal(&id_json)
+                                                if id_literal.len() == 0
+                                                    failure = d"with_many parent id must be an integer"
+                                                else
+                                                    child_sql = "SELECT * FROM " + child_name + " WHERE " + foreign_key + " = " + id_literal
+                                                    match QdbPgwire.query_json_rows(data_dir, &child_sql, &child_table)
+                                                        PgJsonDatasetError(err) =>
+                                                            failure = err
+                                                        PgJsonDataset(children) =>
+                                                            parent_without_end = parent.slice(0, parent.len() - 1)
+                                                            if parent_without_end.len() > 1
+                                                                parent_without_end = parent_without_end + ","
+                                                            parent_json = parent_without_end + sql_json_quote(json_key) + ":" + QdbPgwire.json_array(&children) + "}"
+                                                            output_rows.push(parent_json)
+                                                parent_index = parent_index + 1
+                                            if failure.len() > 0
+                                                QdbPgwire.sql_error(fd, &failure, &"22023")
+                                            else
+                                                result = if aggregate
+                                                    QdbPgwire.json_array(&output_rows)
+                                                elsif output_rows.len() == 0
+                                                    d""
+                                                else
+                                                    output_rows.get(0).clone()
+                                                result_rows = if aggregate || output_rows.len() > 0
+                                                    1
+                                                else
+                                                    0
+                                                QdbPgwire.send_single_text_result(fd, &result, result_rows, send_description)
+
+static QdbPgwire.query_json_rows(data_dir: &String, sql: &String, table: &Table) -> PgJsonDatasetResult ! io, alloc
+    normalized = QdbPgwire.normalize_quoted_identifiers(sql)
+    expanded = QdbPgwire.normalize_quoted_identifiers(&QdbPgwire.expand_json_select(&normalized, table))
+    match SqlQuery.parse(&normalized)
+        SqlQueryParseError(err) => PgJsonDatasetError(err.message)
+        SqlQueryParsed(query) => match query.run_json(data_dir, &expanded)
+            SqlQueryRunError(err) => PgJsonDatasetError(err.message)
+            SqlQueryOutput(envelope) =>
+                labels = List.new[String]()
+                index = 0
+                while index < table.meta.columns.len()
+                    labels.push(table.meta.columns.get(index).name.clone())
+                    index = index + 1
+                QdbPgwire.json_dataset_rows(&envelope, &labels)
+
+static QdbPgwire.json_object_field(object: &String, field: &String) -> String ! alloc
+    expected = sql_json_quote(field)
+    position = 1
+    while position < object.len()
+        key_start = position
+        if object.char(position) != 34
+            return d""
+        position = position + 1
+        escaped = false
+        while position < object.len()
+            character = object.char(position)
+            if escaped
+                escaped = false
+            elsif character == 92
+                escaped = true
+            elsif character == 34
+                position = position + 1
+                break
+            position = position + 1
+        key = object.slice(key_start, position)
+        while position < object.len() && QdbPgwire.sql_space(object.char(position))
+            position = position + 1
+        if position >= object.len() || object.char(position) != 58
+            return d""
+        position = position + 1
+        while position < object.len() && QdbPgwire.sql_space(object.char(position))
+            position = position + 1
+        value_start = position
+        in_string = false
+        escaped = false
+        depth = 0
+        scanning = true
+        while position < object.len() && scanning
+            character = object.char(position)
+            if in_string
+                if escaped
+                    escaped = false
+                elsif character == 92
+                    escaped = true
+                elsif character == 34
+                    in_string = false
+            elsif character == 34
+                in_string = true
+            elsif character == 123 || character == 91
+                depth = depth + 1
+            elsif character == 125 || character == 93
+                if depth == 0
+                    scanning = false
+                else
+                    depth = depth - 1
+            elsif character == 44 && depth == 0
+                scanning = false
+            if scanning
+                position = position + 1
+        if key.eq(&expected) != 0
+            return QdbPgwire.trim_sql(&object.slice(value_start, position))
+        if position < object.len() && object.char(position) == 44
+            position = position + 1
+        else
+            return d""
+    d""
+
+static QdbPgwire.json_integer_sql_literal(value: &String) -> String ! alloc
+    if value.len() == 0
+        return d""
+    position = 0
+    if value.char(0) == 45
+        position = 1
+    if position == value.len()
+        return d""
+    while position < value.len()
+        character = value.char(position)
+        if character < 48 || character > 57
+            return d""
+        position = position + 1
+    value.clone()
+
+static QdbPgwire.run_json_pluck(fd: Int, data_dir: &String, inner_sql: &String, column: &String, send_description: Bool) -> Int ! io, alloc
+    normalized_inner = QdbPgwire.strip_seawater_alias(inner_sql)
+    if normalized_inner.len() < 8 || !QdbPgwire.ascii_prefix_ci(&normalized_inner, 0, &d"select *")
+        return QdbPgwire.sql_error(fd, &"unsupported JSON pluck query source", &"0A000")
+    selected_sql = "SELECT " + column + normalized_inner.slice(8, normalized_inner.len())
+    match SqlQuery.parse(&selected_sql)
+        SqlQueryParseError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+        SqlQueryParsed(query) =>
+            if query.select_all || query.columns.len() != 1 || query.has_order && query.order_columns.len() == 0
+                return QdbPgwire.sql_error(fd, &"unsupported JSON pluck query source", &"0A000")
+            match open_table(data_dir, &query.table_name)
+                TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+                TableOk(_) =>
+                    match query.run_json(data_dir, &selected_sql)
+                        SqlQueryRunError(err) => QdbPgwire.sql_error(fd, &err.message, &"22000")
+                        SqlQueryOutput(envelope) =>
+                            match QdbPgwire.json_dataset_single_column(&envelope)
+                                PgJsonDatasetError(err) => QdbPgwire.sql_error(fd, &err, &"58000")
+                                PgJsonDataset(rows) =>
+                                    array = QdbPgwire.json_array(&rows)
+                                    QdbPgwire.send_named_text_result(fd, &d"coalesce", &array, send_description)
+
+static QdbPgwire.json_dataset_single_column(envelope: &String) -> PgJsonDatasetResult ! alloc
+    marker = d"\"dataset\":["
+    dataset_start = envelope.index_of(marker)
+    if dataset_start < 0
+        return PgJsonDatasetError(d"query JSON does not contain a dataset")
+    position = dataset_start + marker.len()
+    values = List.new[String]()
+    done = false
+    failed = false
+    while position < envelope.len() && !done && !failed
+        while position < envelope.len() && QdbPgwire.sql_space(envelope.char(position))
+            position = position + 1
+        if position < envelope.len() && envelope.char(position) == 93
+            position = position + 1
+            done = true
+        elsif position >= envelope.len() || envelope.char(position) != 91
+            failed = true
+        else
+            position = position + 1
+            while position < envelope.len() && QdbPgwire.sql_space(envelope.char(position))
+                position = position + 1
+            cell_start = position
+            in_string = false
+            escaped = false
+            nested = 0
+            cell_done = false
+            while position < envelope.len() && !cell_done
+                character = envelope.char(position)
+                if in_string
+                    if escaped
+                        escaped = false
+                    elsif character == 92
+                        escaped = true
+                    elsif character == 34
+                        in_string = false
+                elsif character == 34
+                    in_string = true
+                elsif character == 123 || character == 91
+                    nested = nested + 1
+                elsif character == 125
+                    if nested > 0
+                        nested = nested - 1
+                elsif character == 93
+                    if nested > 0
+                        nested = nested - 1
+                    else
+                        cell_done = true
+                elsif character == 44 && nested == 0
+                    cell_done = true
+                if !cell_done
+                    position = position + 1
+            cell = QdbPgwire.trim_sql(&envelope.slice(cell_start, position))
+            if !cell_done || cell.len() == 0 || (position < envelope.len() && envelope.char(position) == 44)
+                failed = true
+            else
+                values.push(cell)
+                position = position + 1
+                while position < envelope.len() && QdbPgwire.sql_space(envelope.char(position))
+                    position = position + 1
+                if position < envelope.len() && envelope.char(position) == 44
+                    position = position + 1
+                elsif position < envelope.len() && envelope.char(position) != 93
+                    failed = true
+    if failed || !done
+        PgJsonDatasetError(d"query JSON dataset is not a single-column array")
+    else
+        PgJsonDataset(values)
+
+static QdbPgwire.trim_sql(value: &String) -> String ! alloc
+    start = 0
+    end = value.len()
+    while start < end && QdbPgwire.sql_space(value.char(start))
+        start = start + 1
+    while end > start && QdbPgwire.sql_space(value.char(end - 1))
+        end = end - 1
+    value.slice(start, end)
+
+static QdbPgwire.normalize_limit_offset(sql: &String) -> String ! alloc
+    limit_at = QdbPgwire.find_keyword_outside(sql, 0, &d"limit")
+    if limit_at < 0
+        return sql.clone()
+    offset_at = QdbPgwire.find_keyword_outside(sql, limit_at + 5, &d"offset")
+    if offset_at < 0
+        return sql.clone()
+    limit = QdbPgwire.parse_nonnegative_integer(&sql.slice(limit_at + 5, offset_at))
+    suffix = QdbPgwire.trim_sql(&sql.slice(offset_at + 6, sql.len()))
+    semicolon = false
+    if suffix.len() > 0 && suffix.char(suffix.len() - 1) == 59
+        semicolon = true
+        suffix = QdbPgwire.trim_sql(&suffix.slice(0, suffix.len() - 1))
+    offset = QdbPgwire.parse_nonnegative_integer(&suffix)
+    if limit < 0 || offset < 0 || offset > 9223372036854775807 - limit
+        return sql.clone()
+    end = offset + limit
+    normalized = QdbPgwire.trim_sql(&sql.slice(0, limit_at)) + " LIMIT " + offset.to_str() + ", " + end.to_str()
+    if semicolon
+        normalized = normalized + ";"
+    normalized
+
+static QdbPgwire.find_keyword_outside(sql: &String, start: Int, keyword: &String) -> Int
+    index = start
+    depth = 0
+    in_string = false
+    in_identifier = false
+    while index < sql.len()
+        character = sql.char(index)
+        if in_string
+            if character == 39
+                if index + 1 < sql.len() && sql.char(index + 1) == 39
+                    index = index + 2
+                else
+                    in_string = false
+                    index = index + 1
+            else
+                index = index + 1
+        elsif in_identifier
+            if character == 34
+                if index + 1 < sql.len() && sql.char(index + 1) == 34
+                    index = index + 2
+                else
+                    in_identifier = false
+                    index = index + 1
+            else
+                index = index + 1
+        else
+            match character
+                39 =>
+                    in_string = true
+                34 =>
+                    in_identifier = true
+                40 =>
+                    depth = depth + 1
+                41 =>
+                    depth = depth - 1
+            if depth == 0 && QdbPgwire.ascii_prefix_ci(sql, index, keyword) && QdbPgwire.keyword_boundary(sql, index, keyword.len())
+                return index
+            index = index + 1
+    -1
+
+static QdbPgwire.keyword_boundary(sql: &String, start: Int, length: Int) -> Bool
+    before_ok = start == 0 || !QdbPgwire.sql_identifier_char(sql.char(start - 1))
+    after = start + length
+    after_ok = after >= sql.len() || !QdbPgwire.sql_identifier_char(sql.char(after))
+    before_ok && after_ok
+
+static QdbPgwire.sql_identifier_char(character: Int) -> Bool
+    (character >= 48 && character <= 57) || (character >= 65 && character <= 90) || (character >= 97 && character <= 122) || character == 95
+
+static QdbPgwire.parse_nonnegative_integer(value: &String) -> Int ! alloc
+    text = QdbPgwire.trim_sql(value)
+    if text.len() == 0
+        return -1
+    number = 0
+    index = 0
+    while index < text.len()
+        digit = text.char(index) - 48
+        if digit < 0 || digit > 9 || number > (9223372036854775807 - digit) / 10
+            return -1
+        number = number * 10 + digit
+        index = index + 1
+    number
+
+static QdbPgwire.normalize_quoted_identifiers(sql: &String) -> String ! alloc
+    output = d""
+    position = 0
+    in_string = false
+    while position < sql.len()
+        character = sql.char(position)
+        if character == 39
+            output = output + sql.slice(position, position + 1)
+            if in_string && position + 1 < sql.len() && sql.char(position + 1) == 39
+                output = output + "'"
+                position = position + 2
+            else
+                in_string = !in_string
+                position = position + 1
+        elsif !in_string && character == 34
+            position = position + 1
+            start = position
+            while position < sql.len() && sql.char(position) != 34
+                position = position + 1
+            if position >= sql.len()
+                return d""
+            output = output + sql.slice(start, position)
+            position = position + 1
+        else
+            output = output + sql.slice(position, position + 1)
+            position = position + 1
+    output
+
+# Seawater compila consultas sobre un alias fijo `t`. El motor local de lectura opera sobre
+# nombres de columna sin cualificador; quitarlo fuera de literales conserva el predicado SQL.
+static QdbPgwire.strip_seawater_alias(sql: &String) -> String ! alloc
+    output = d""
+    position = 0
+    in_string = false
+    while position < sql.len()
+        character = sql.char(position)
+        if character == 39
+            output = output + sql.slice(position, position + 1)
+            if in_string && position + 1 < sql.len() && sql.char(position + 1) == 39
+                output = output + "'"
+                position = position + 2
+            else
+                in_string = !in_string
+                position = position + 1
+        elsif !in_string && (character == 116 || character == 84) && position + 2 < sql.len() && sql.char(position + 1) == 46
+            previous_is_ident = position > 0 && sql_ident_continue(sql.char(position - 1))
+            next_is_column = sql_ident_start(sql.char(position + 2)) || sql.char(position + 2) == 42
+            if !previous_is_ident && next_is_column
+                position = position + 2
+            else
+                output = output + sql.slice(position, position + 1)
+                position = position + 1
+        else
+            output = output + sql.slice(position, position + 1)
+            position = position + 1
+    output
+
+static QdbPgwire.run_json_select(fd: Int, data_dir: &String, inner_sql: &String, aggregate: Bool, send_description: Bool) -> Int ! io, alloc
+    identifiers_normalized = QdbPgwire.normalize_quoted_identifiers(inner_sql)
+    offset_normalized = QdbPgwire.normalize_limit_offset(&identifiers_normalized)
+    normalized_inner = QdbPgwire.strip_seawater_alias(&offset_normalized)
+    if normalized_inner.len() == 0 && inner_sql.len() > 0
+        return QdbPgwire.sql_error(fd, &"invalid quoted identifier", &"42601")
+    match SqlQuery.parse(&normalized_inner)
+        SqlQueryParseError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+        SqlQueryParsed(query) =>
+            if !query.select_all
+                QdbPgwire.sql_error(fd, &"JSON SELECT wrappers currently require SELECT *", &"0A000")
+            else
+                match open_table(data_dir, &query.table_name)
+                    TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+                    TableOk(table) =>
+                        labels = List.new[String]()
+                        column_index = 0
+                        while column_index < table.meta.columns.len()
+                            labels.push(table.meta.columns.get(column_index).name.clone())
+                            column_index = column_index + 1
+                        expanded_inner = QdbPgwire.expand_json_select(&normalized_inner, &table)
+                        expanded_normalized = QdbPgwire.normalize_quoted_identifiers(&expanded_inner)
+                        match SqlQuery.parse(&expanded_normalized)
+                            SqlQueryParseError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+                            SqlQueryParsed(expanded_query) => match expanded_query.run_json(data_dir, &expanded_normalized)
+                                SqlQueryRunError(err) => QdbPgwire.sql_error(fd, &err.message, &"22000")
+                                SqlQueryOutput(envelope) =>
+                                    match QdbPgwire.json_dataset_rows(&envelope, &labels)
+                                        PgJsonDatasetError(err) => QdbPgwire.sql_error(fd, &err, &"58000")
+                                        PgJsonDataset(rows) =>
+                                            if aggregate
+                                                result = QdbPgwire.json_array(&rows)
+                                                QdbPgwire.send_single_text_result(fd, &result, 1, send_description)
+                                            elsif rows.len() == 0
+                                                QdbPgwire.send_single_text_result(fd, &d"", 0, send_description)
+                                            else
+                                                QdbPgwire.send_single_text_result(fd, &rows.get(0), 1, send_description)
+
+static QdbPgwire.count_star_source(sql: &String) -> String ! alloc
+    position = 0
+    QdbPgwire.skip_sql_space(sql, &mut position)
+    if !QdbPgwire.ascii_prefix_ci(sql, position, &d"select")
+        return d""
+    position = position + 6
+    QdbPgwire.skip_sql_space(sql, &mut position)
+    if !QdbPgwire.ascii_prefix_ci(sql, position, &d"count")
+        return d""
+    position = position + 5
+    QdbPgwire.skip_sql_space(sql, &mut position)
+    if position >= sql.len() || sql.char(position) != 40
+        return d""
+    position = position + 1
+    QdbPgwire.skip_sql_space(sql, &mut position)
+    if position >= sql.len() || sql.char(position) != 42
+        return d""
+    position = position + 1
+    QdbPgwire.skip_sql_space(sql, &mut position)
+    if position >= sql.len() || sql.char(position) != 41
+        return d""
+    position = position + 1
+    QdbPgwire.skip_sql_space(sql, &mut position)
+    if !QdbPgwire.ascii_prefix_ci(sql, position, &d"from")
+        return d""
+    position = position + 4
+    QdbPgwire.skip_sql_space(sql, &mut position)
+    if position >= sql.len()
+        return d""
+    "SELECT * FROM " + sql.slice(position, sql.len())
+
+static QdbPgwire.run_count_star(fd: Int, data_dir: &String, source: &String, send_description: Bool) -> Int ! io, alloc
+    identifiers_normalized = QdbPgwire.normalize_quoted_identifiers(source)
+    normalized = QdbPgwire.strip_seawater_alias(&identifiers_normalized)
+    match SqlQuery.parse(&normalized)
+        SqlQueryParseError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+        SqlQueryParsed(query) =>
+            if !query.select_all || query.has_order || query.has_limit
+                return QdbPgwire.sql_error(fd, &"unsupported count(*) query shape", &"0A000")
+            match open_table(data_dir, &query.table_name)
+                TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+                TableOk(table) =>
+                    labels = List.new[String]()
+                    column_index = 0
+                    while column_index < table.meta.columns.len()
+                        labels.push(table.meta.columns.get(column_index).name.clone())
+                        column_index = column_index + 1
+                    match query.run_json(data_dir, &normalized)
+                        SqlQueryRunError(err) => QdbPgwire.sql_error(fd, &err.message, &"22000")
+                        SqlQueryOutput(envelope) =>
+                            match QdbPgwire.json_dataset_rows(&envelope, &labels)
+                                PgJsonDatasetError(err) => QdbPgwire.sql_error(fd, &err, &"58000")
+                                PgJsonDataset(rows) => QdbPgwire.send_count_result(fd, rows.len(), send_description)
+
+static QdbPgwire.send_count_result(fd: Int, count: Int, send_description: Bool) -> Int ! io, alloc
+    if send_description && QdbPgwire.send_single_column_description(fd, &d"count()", TAG_LONG) != 0
+        return 1
+    value = count.to_str()
+    body = Bytes.new(value.len() + 6)
+    QdbPgwire.set_i16(&mut body, 0, 1)
+    QdbPgwire.set_i32(&mut body, 2, value.len())
+    body.write_str(6, &value)
+    if QdbPgwire.send_message(fd, 68, &body, body.len()) != 0
+        return 1
+    QdbPgwire.command_complete(fd, &d"SELECT 1")
+
+static QdbPgwire.skip_sql_space(sql: &String, position: &mut Int) -> Int
+    while *position < sql.len() && QdbPgwire.sql_space(sql.char(*position))
+        *position = *position + 1
+    0
+
+static QdbPgwire.expand_json_select(sql: &String, table: &Table) -> String ! alloc
+    projection = d"SELECT "
+    column_index = 0
+    while column_index < table.meta.columns.len()
+        if column_index > 0
+            projection = projection + ", "
+        column = table.meta.columns.get(column_index).name
+        projection = projection + "\"" + column + "\""
+        column_index = column_index + 1
+    projection + sql.slice(8, sql.len())
+
+static QdbPgwire.json_dataset_rows(envelope: &String, labels: &List[String]) -> PgJsonDatasetResult ! alloc
+    marker = d"\"dataset\":["
+    dataset_start = envelope.index_of(marker)
+    if dataset_start < 0
+        return PgJsonDatasetError(d"query JSON does not contain a dataset")
+    position = dataset_start + marker.len()
+    rows = List.new[String]()
+    done = false
+    parse_error = d""
+    while position < envelope.len() && !done && parse_error.len() == 0
+        if envelope.char(position) == 93
+            position = position + 1
+            done = true
+        elsif envelope.char(position) != 91
+            parse_error = d"query JSON dataset row is not an array"
+        else
+            position = position + 1
+            row_json = d"{"
+            cell_index = 0
+            row_done = false
+            while position < envelope.len() && !row_done && parse_error.len() == 0
+                cell_start = position
+                in_string = false
+                escaped = false
+                nested = 0
+                scanning = true
+                while position < envelope.len() && scanning
+                    character = envelope.char(position)
+                    if in_string
+                        if escaped
+                            escaped = false
+                        elsif character == 92
+                            escaped = true
+                        elsif character == 34
+                            in_string = false
+                    elsif character == 34
+                        in_string = true
+                    elsif character == 123 || character == 91
+                        nested = nested + 1
+                    elsif character == 125
+                        nested = nested - 1
+                    elsif character == 93
+                        if nested == 0
+                            scanning = false
+                        else
+                            nested = nested - 1
+                    elsif character == 44 && nested == 0
+                        scanning = false
+                    if scanning
+                        position = position + 1
+                if cell_index >= labels.len() || position <= cell_start
+                    parse_error = "query JSON dataset row has invalid column count at cell " + cell_index.to_str() + " of " + labels.len().to_str()
+                else
+                    cell = envelope.slice(cell_start, position)
+                    if cell_index > 0
+                        row_json = row_json + ","
+                    label = labels.get(cell_index)
+                    row_json = row_json + sql_json_quote(&label) + ":" + cell
+                    cell_index = cell_index + 1
+                    if position < envelope.len() && envelope.char(position) == 44
+                        position = position + 1
+                    elsif position < envelope.len() && envelope.char(position) == 93
+                        position = position + 1
+                        row_done = true
+                    else
+                        parse_error = d"query JSON dataset row is unterminated"
+            if cell_index != labels.len()
+                parse_error = "query JSON dataset row has " + cell_index.to_str() + " columns; expected " + labels.len().to_str()
+            if row_done && parse_error.len() == 0
+                rows.push(row_json + "}")
+                if position < envelope.len() && envelope.char(position) == 44
+                    position = position + 1
+                elsif position < envelope.len() && envelope.char(position) == 93
+                    position = position + 1
+                    done = true
+                else
+                    parse_error = d"query JSON dataset is unterminated"
+    if parse_error.len() > 0
+        PgJsonDatasetError(parse_error)
+    elsif !done
+        PgJsonDatasetError(d"query JSON dataset is unterminated")
+    else
+        PgJsonDataset(rows)
+
+static QdbPgwire.json_array(rows: &List[String]) -> String ! alloc
+    json = d"["
+    index = 0
+    while index < rows.len()
+        if index > 0
+            json = json + ","
+        json = json + rows.get(index)
+        index = index + 1
+    json + "]"
+
+static QdbPgwire.send_single_text_result(fd: Int, value: &String, row_count: Int, send_description: Bool) -> Int ! io, alloc
+    if send_description && QdbPgwire.send_single_column_description(fd, &d"to_jsonb", TAG_STRING) != 0
+        return 1
+    if row_count == 0
+        return QdbPgwire.command_complete(fd, &d"SELECT 0")
+    if value.len() > PG_MAX_PACKET - 16
+        return QdbPgwire.error_response(fd, &"JSON result exceeds maximum message size", &"54000")
+    body = Bytes.new(value.len() + 6)
+    QdbPgwire.set_i16(&mut body, 0, 1)
+    QdbPgwire.set_i32(&mut body, 2, value.len())
+    body.write_str(6, value)
+    if QdbPgwire.send_message(fd, 68, &body, body.len()) != 0
+        return 1
+    QdbPgwire.command_complete(fd, &d"SELECT 1")
+
+static QdbPgwire.send_named_text_result(fd: Int, name: &String, value: &String, send_description: Bool) -> Int ! io, alloc
+    if send_description && QdbPgwire.send_single_column_description(fd, name, TAG_STRING) != 0
+        return 1
+    body = Bytes.new(value.len() + 6)
+    QdbPgwire.set_i16(&mut body, 0, 1)
+    QdbPgwire.set_i32(&mut body, 2, value.len())
+    body.write_str(6, value)
+    if QdbPgwire.send_message(fd, 68, &body, body.len()) != 0
+        return 1
+    QdbPgwire.command_complete(fd, &d"SELECT 1")
+
+static QdbPgwire.run_json_returning(fd: Int, data_dir: &String, dml: &String, send_description: Bool) -> Int ! io, alloc
+    executable_dml = QdbPgwire.resolve_json_now(&dml)
+    match QdbSqlInsert.parse(&executable_dml)
+        SqlInsertError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+        SqlInsertParsed(table_name, columns, values, has_columns) =>
+            before_result = open_table(data_dir, &table_name)
+            match before_result
+                TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+                TableOk(before) =>
+                    insert_error = QdbServer.insert_values(data_dir, &table_name, &columns, &values, has_columns)
+                    if insert_error.message.len() > 0
+                        QdbPgwire.sql_error(fd, &insert_error.message, &"22000")
+                    else
+                        match open_table(data_dir, &table_name)
+                            TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"58000")
+                            TableOk(after) =>
+                                if after.row_count != before.row_count + 1
+                                    QdbPgwire.sql_error(fd, &"INSERT RETURNING expected exactly one row", &"0A000")
+                                else
+                                    QdbPgwire.send_json_row(fd, &after, after.row_count - 1, &d"INSERT 0 1", send_description)
+        SqlInsertParsedMany(_, _, _, _) => QdbPgwire.sql_error(fd, &"multi-row INSERT RETURNING is unsupported", &"0A000")
+        SqlInsertNotInsert =>
+            match QdbSqlMutation.parse(&executable_dml)
+                SqlMutationError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+                SqlMutationParsed(table_name, delete, names, values, predicates, _) =>
+                    if delete
+                        match open_table(data_dir, &table_name)
+                            TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+                            TableOk(before) =>
+                                row = QdbPgwire.find_matching_row(&before, &predicates)
+                                if row == -2
+                                    QdbPgwire.sql_error(fd, &"JSON DELETE RETURNING expected at most one row", &"0A000")
+                                else
+                                    mutation_error = QdbServer.mutate_rows(data_dir, &table_name, true, &names, &values, &predicates)
+                                    if mutation_error.message.len() > 0
+                                        QdbPgwire.sql_error(fd, &mutation_error.message, &"22000")
+                                    else
+                                        tag = "OK"
+                                        QdbPgwire.send_json_row(fd, &before, row, &tag, send_description)
+                    else
+                        match open_table(data_dir, &table_name)
+                            TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+                            TableOk(before) =>
+                                row = QdbPgwire.find_matching_row(&before, &predicates)
+                                if row == -2
+                                    QdbPgwire.sql_error(fd, &"JSON UPDATE RETURNING expected at most one row", &"0A000")
+                                else
+                                    mutation_error = QdbServer.mutate_rows(data_dir, &table_name, false, &names, &values, &predicates)
+                                    if mutation_error.message.len() > 0
+                                        QdbPgwire.sql_error(fd, &mutation_error.message, &"22000")
+                                    else
+                                        match open_table(data_dir, &table_name)
+                                            TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"58000")
+                                            TableOk(after) =>
+                                                affected = if row < 0
+                                                    0
+                                                else
+                                                    1
+                                                tag = "UPDATE " + affected.to_str()
+                                                QdbPgwire.send_json_row(fd, &after, row, &tag, send_description)
+                SqlMutationNotMutation => QdbPgwire.sql_error(fd, &"JSON RETURNING wrapper requires INSERT or UPDATE", &"0A000")
+
+static QdbPgwire.resolve_json_now(sql: &String) -> String ! io, alloc
+    output = d""
+    position = 0
+    in_string = false
+    while position < sql.len()
+        character = sql.char(position)
+        if character == 39
+            output = output + sql.slice(position, position + 1)
+            if in_string && position + 1 < sql.len() && sql.char(position + 1) == 39
+                output = output + "'"
+                position = position + 2
+            else
+                in_string = !in_string
+                position = position + 1
+        elsif !in_string && QdbPgwire.ascii_prefix_ci(sql, position, &d"now()")
+            previous_is_ident = position > 0 && sql_ident_continue(sql.char(position - 1))
+            after_expression = position + 5
+            next_is_ident = after_expression < sql.len() && sql_ident_continue(sql.char(after_expression))
+            if previous_is_ident || next_is_ident
+                output = output + sql.slice(position, position + 1)
+                position = position + 1
+            else
+                timestamp = format_timestamp_micros(clock_realtime_ms() * 1000)
+                output = output + "'" + timestamp + "'"
+                position = after_expression
+        else
+            output = output + sql.slice(position, position + 1)
+            position = position + 1
+    output
+
+static QdbPgwire.find_matching_row(table: &Table, predicates: &List[SqlMutationPredicate]) -> Int ! alloc
+    found = -1
+    row = 0
+    while row < table.row_count
+        if QdbPgwire.mutation_predicates_match(table, predicates, row)
+            if found >= 0
+                return -2
+            found = row
+        row = row + 1
+    found
+
+static QdbPgwire.count_matching_rows(table: &Table, predicates: &List[SqlMutationPredicate]) -> Int ! alloc
+    count = 0
+    row = 0
+    while row < table.row_count
+        if QdbPgwire.mutation_predicates_match(table, predicates, row)
+            count = count + 1
+        row = row + 1
+    count
+
+static QdbPgwire.mutation_predicates_match(table: &Table, predicates: &List[SqlMutationPredicate], row: Int) -> Bool ! alloc
+    condition_index = 0
+    matches = true
+    while condition_index < predicates.len() && matches
+        predicate = predicates.get(condition_index)
+        match predicate
+            SqlMutationPredicate(predicate_name, predicate_operator, predicate_values) =>
+                column_index = sql_column_index(table, &predicate_name)
+                if column_index < 0
+                    return false
+                column = table.meta.columns.get(column_index)
+                converted_values = List.new[Scalar]()
+                value_index = 0
+                while value_index < predicate_values.len() && matches
+                    predicate_value = predicate_values.get(value_index)
+                    match QdbServer.coerce_insert_value(&predicate_value, column.tag, &column.name)
+                        InsertCoerceError(_) =>
+                            matches = false
+                        InsertCoerceValue(expected) =>
+                            converted_values.push(expected)
+                    value_index = value_index + 1
+                if matches
+                    actual = table.columns.get(column_index).get(row)
+                    if predicate_operator == 8 || predicate_operator == 9
+                        is_not_in = if predicate_operator == 9
+                            true
+                        else
+                            false
+                        matches = QdbServer.scalar_in_matches(&actual, &converted_values, is_not_in)
+                    else
+                        expected = if converted_values.len() == 0
+                            Null
+                        else
+                            converted_values.get(0).clone()
+                        matches = QdbServer.scalar_matches(&actual, &expected, predicate_operator)
+        condition_index = condition_index + 1
+    matches
+
+static QdbPgwire.send_json_row(fd: Int, table: &Table, row: Int, command_tag: &String, send_description: Bool) -> Int ! io, alloc
+    if send_description && QdbPgwire.send_single_column_description(fd, &d"to_jsonb", TAG_STRING) != 0
+        return 1
+    if row < 0
+        return QdbPgwire.command_complete(fd, command_tag)
+    json = d"{"
+    column_index = 0
+    json_error = d""
+    while column_index < table.meta.columns.len() && json_error.len() == 0
+        if column_index > 0
+            json = json + ","
+        column = table.meta.columns.get(column_index)
+        json = json + sql_json_quote(&column.name) + ":"
+        value = table.columns.get(column_index).get(row)
+        match sql_json_scalar(&value, column.tag)
+            SqlJsonError(err) =>
+                json_error = err
+                0
+            SqlJsonValue(encoded) =>
+                json = json + encoded
+                0
+        column_index = column_index + 1
+    if json_error.len() > 0
+        return QdbPgwire.sql_error(fd, &json_error, &"0A000")
+    json = json + "}"
+    body = Bytes.new(json.len() + 6)
+    QdbPgwire.set_i16(&mut body, 0, 1)
+    QdbPgwire.set_i32(&mut body, 2, json.len())
+    body.write_str(6, &json)
+    if QdbPgwire.send_message(fd, 68, &body, body.len()) != 0
+        return 1
+    QdbPgwire.command_complete(fd, command_tag)
+
+static QdbPgwire.run_mutation_or_query(fd: Int, data_dir: &String, sql: &String, send_complete: Bool) -> Int ! io, alloc
+    match QdbSqlDrop.parse(sql)
+        SqlDropError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+        SqlDropParsed(table_name, if_exists) =>
+            err = QdbServer.ensure_table_not_referenced(data_dir, &table_name)
+            if err.message.len() == 0
+                err = QdbStorageWriter.drop_table(data_dir, &table_name, if_exists)
+            if err.message.len() == 0
+                err = QdbSchemaCatalog.remove_table(data_dir, &table_name)
+            if err.message.len() > 0
+                QdbPgwire.sql_error(fd, &err.message, &"42P01")
+            elsif send_complete
+                QdbPgwire.command_complete(fd, &d"DROP TABLE")
+            else
+                0
+        SqlDropNotDrop =>
+            match QdbSqlMutation.parse(sql)
+                SqlMutationError(err) => QdbPgwire.sql_error(fd, &err.message, &"0A000")
+                SqlMutationParsed(table_name, delete, names, values, predicates, returning) =>
+                    if returning.len() > 0
+                        if delete
+                            QdbPgwire.run_delete_returning(fd, data_dir, &table_name, &predicates, &returning, send_complete)
+                        else
+                            QdbPgwire.run_update_returning(fd, data_dir, &table_name, &names, &values, &predicates, &returning, send_complete)
+                    else
+                        QdbPgwire.run_mutation(fd, data_dir, &table_name, delete, &names, &values, &predicates, send_complete)
+                SqlMutationNotMutation => QdbPgwire.run_query(fd, data_dir, sql, false)
+
+static QdbPgwire.run_mutation(fd: Int, data_dir: &String, table_name: &String, delete: Bool, names: &List[String], values: &List[Scalar], predicates: &List[SqlMutationPredicate], send_complete: Bool) -> Int ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+        TableOk(table) =>
+            affected = QdbPgwire.count_mutation_matches(&table, predicates)
+            err = QdbServer.mutate_rows(data_dir, table_name, delete, names, values, predicates)
+            if err.message.len() > 0
+                QdbPgwire.sql_error(fd, &err.message, &"22000")
+            elsif !send_complete
+                0
+            elsif delete
+                QdbPgwire.command_complete(fd, &("DELETE " + affected.to_str()))
+            else
+                QdbPgwire.command_complete(fd, &("UPDATE " + affected.to_str()))
+
+static QdbPgwire.count_mutation_matches(table: &Table, predicates: &List[SqlMutationPredicate]) -> Int ! alloc
+    QdbPgwire.count_matching_rows(table, predicates)
+
+static QdbPgwire.returning_projection(table: &Table, targets: &List[String]) -> PgReturningProjection ! alloc
+    indexes = List.new[Int]()
+    if targets.len() == 1 && targets.get(0).eq(&d"*") != 0
+        index = 0
+        while index < table.meta.column_count
+            indexes.push(index)
+            index = index + 1
+        return PgReturningProjectionIndexes(indexes)
+    target_index = 0
+    while target_index < targets.len()
+        target = targets.get(target_index)
+        column_index = sql_column_index(table, &target)
+        if column_index < 0
+            return PgReturningProjectionError("column `" + target + "` does not exist")
+        indexes.push(column_index)
+        target_index = target_index + 1
+    PgReturningProjectionIndexes(indexes)
+
+static QdbPgwire.run_delete_returning(fd: Int, data_dir: &String, table_name: &String, predicates: &List[SqlMutationPredicate], returning: &List[String], send_complete: Bool) -> Int ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+        TableOk(before) =>
+            match QdbPgwire.returning_projection(&before, returning)
+                PgReturningProjectionError(err) => QdbPgwire.sql_error(fd, &err, &"00000")
+                PgReturningProjectionIndexes(indexes) =>
+                    affected = QdbPgwire.count_mutation_matches(&before, predicates)
+                    mutation_error = QdbServer.mutate_rows(data_dir, table_name, true, &List.new[String](), &List.new[Scalar](), predicates)
+                    if mutation_error.message.len() > 0
+                        QdbPgwire.sql_error(fd, &mutation_error.message, &"22000")
+                    elsif QdbPgwire.send_projected_row_description(fd, &before, &indexes) != 0
+                        1
+                    else
+                        row = 0
+                        failed = false
+                        while row < before.row_count && !failed
+                            if QdbPgwire.mutation_predicates_match(&before, predicates, row) && QdbPgwire.send_projected_row(fd, &before, row, &indexes) != 0
+                                failed = true
+                            row = row + 1
+                        if failed
+                            1
+                        elsif send_complete
+                            QdbPgwire.command_complete(fd, &("DELETE " + affected.to_str()))
+                        else
+                            0
+
+static QdbPgwire.run_update_returning(fd: Int, data_dir: &String, table_name: &String, names: &List[String], values: &List[Scalar], predicates: &List[SqlMutationPredicate], returning: &List[String], send_complete: Bool) -> Int ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+        TableOk(before) =>
+            match QdbPgwire.returning_projection(&before, returning)
+                PgReturningProjectionError(err) => QdbPgwire.sql_error(fd, &err, &"00000")
+                PgReturningProjectionIndexes(indexes) =>
+                    affected = QdbPgwire.count_mutation_matches(&before, predicates)
+                    mutation_error = QdbServer.mutate_rows(data_dir, table_name, false, names, values, predicates)
+                    if mutation_error.message.len() > 0
+                        QdbPgwire.sql_error(fd, &mutation_error.message, &"22000")
+                    else
+                        match open_table(data_dir, table_name)
+                            TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"58000")
+                            TableOk(after) =>
+                                if QdbPgwire.send_projected_row_description(fd, &after, &indexes) != 0
+                                    1
+                                else
+                                    row = 0
+                                    failed = false
+                                    while row < before.row_count && !failed
+                                        if QdbPgwire.mutation_predicates_match(&before, predicates, row) && QdbPgwire.send_projected_row(fd, &after, row, &indexes) != 0
+                                            failed = true
+                                        row = row + 1
+                                    if failed
+                                        1
+                                    elsif send_complete
+                                        QdbPgwire.command_complete(fd, &("UPDATE " + affected.to_str()))
+                                    else
+                                        0
+
+static QdbPgwire.create_if_not_exists_prefix(sql: &String) -> Int
+    prefix = "CREATE TABLE IF NOT EXISTS "
+    if sql.len() < prefix.len()
+        return 0
+    index = 0
+    matches = true
+    while index < prefix.len() && matches
+        actual = sql.char(index)
+        expected = prefix.char(index)
+        if actual >= 97 && actual <= 122
+            actual = actual - 32
+        if actual != expected
+            matches = false
+        index = index + 1
+    if matches
+        prefix.len()
+    else
+        0
+
+static QdbPgwire.create_table(fd: Int, data_dir: &String, table_name: &String, columns: &List[QdbColumnDefinition], options: &List[QdbSchemaOption], if_not_exists: Bool, send_complete: Bool) -> Int ! io, alloc
+    if if_not_exists
+        table_exists = match open_table(data_dir, table_name)
+            TableOk(_) => true
+            TableError(_) => false
+        if table_exists && send_complete
+            return QdbPgwire.command_complete(fd, &d"CREATE TABLE")
+    match QdbServer.create_table(data_dir, table_name, columns, options)
+        ErrorResultErr(err) =>
+            if if_not_exists
+                match open_table(data_dir, table_name)
+                    TableOk(_) =>
+                        if send_complete
+                            QdbPgwire.command_complete(fd, &d"CREATE TABLE")
+                        else
+                            0
+                    TableError(_) => QdbPgwire.sql_error(fd, &err.message, &"42P07")
+            else
+                QdbPgwire.sql_error(fd, &err.message, &"42P07")
+        ErrorResultOk(_) =>
+            if send_complete
+                QdbPgwire.command_complete(fd, &d"CREATE TABLE")
+            else
+                0
+
+static QdbPgwire.sql_error(fd: Int, message: &String, sqlstate: &String) -> Int ! io, alloc
+    resolved_sqlstate = if message.index_of(&d"insert or update on table ") == 0
+        d"23503"
+    elsif message.index_of(&d"null value in column \"") == 0
+        d"23502"
+    elsif message.index_of(&d"duplicate key value violates unique constraint \"") == 0
+        d"23505"
+    elsif message.index_of(&d"cannot delete `") == 0 || message.index_of(&d"cannot drop table `") == 0
+        d"00000"
+    else
+        sqlstate.clone()
+    QdbPgwire.error_response(fd, message, &resolved_sqlstate)
+    -1
+
+static QdbPgwire.command_complete(fd: Int, tag: &String) -> Int ! io, alloc
+    body = Bytes.new(tag.len() + 1)
+    body.write_str(0, tag)
+    body.set_u8(tag.len(), 0)
+    QdbPgwire.send_message(fd, 67, &body, body.len())
+
+static QdbPgwire.no_data(fd: Int) -> Int ! io, alloc
+    QdbPgwire.send_message(fd, 110, &Bytes.new(0), 0)
+
+static QdbPgwire.describe_query(fd: Int, data_dir: &String, sql: &String) -> Int ! io, alloc
+    normalized = QdbPgwire.normalize_quoted_identifiers(sql)
+    if normalized.len() == 0 && sql.len() > 0
+        return QdbPgwire.error_response(fd, &"invalid quoted identifier", &"42601")
+    QdbPgwire.describe_query_normalized(fd, data_dir, &normalized)
+
+static QdbPgwire.describe_query_normalized(fd: Int, data_dir: &String, sql: &String) -> Int ! io, alloc
+    if QdbPgwire.is_schema_columns_query(sql)
+        table_name = QdbPgwire.schema_columns_table(sql)
+        if table_name.len() == 0
+            return QdbPgwire.error_response(fd, &"unsupported information_schema.columns query shape", &"0A000")
+        return match open_table(data_dir, &table_name)
+            TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+            TableOk(_) => QdbPgwire.send_schema_columns_description(fd)
+    pluck_description = match QdbPgwire.parse_json_pluck(sql)
+        PgJsonPluckError(err) => QdbPgwire.error_response(fd, &err, &"0A000")
+        PgJsonPluckParsed(_, _) => QdbPgwire.send_single_column_description(fd, &d"coalesce", TAG_STRING)
+        PgJsonPluckNotPluck => -2
+    if pluck_description != -2
+        return pluck_description
+    with_many_description = match QdbPgwire.parse_json_with_many(sql)
+        PgJsonWithManyError(err) => QdbPgwire.error_response(fd, &err, &"0A000")
+        PgJsonWithManyParsed(_, _, _, _, _) => QdbPgwire.send_single_column_description(fd, &d"to_jsonb", TAG_STRING)
+        PgJsonWithManyNotQuery => -2
+    if with_many_description != -2
+        return with_many_description
+    count_source = QdbPgwire.count_star_source(sql)
+    if count_source.len() > 0
+        return QdbPgwire.send_single_column_description(fd, &d"count()", TAG_LONG)
+    returning_source = QdbPgwire.json_returning_source(sql)
+    if returning_source.len() > 0
+        return QdbPgwire.send_single_column_description(fd, &d"to_jsonb", TAG_STRING)
+    json_select_source = QdbPgwire.json_select_source(sql)
+    if json_select_source.len() > 0
+        # En Describe de una consulta extendida los placeholders aún no tienen valores. La
+        # validación del SQL ligado ocurre en Execute, después de Bind.
+        return QdbPgwire.send_single_column_description(fd, &d"to_jsonb", TAG_STRING)
+    insert_result = QdbSqlInsert.parse(sql)
+    insert_description = match insert_result
+        SqlInsertError(err) => QdbPgwire.error_response(fd, &err.message, &"0A000")
+        SqlInsertParsed(_, _, _, _) => QdbPgwire.no_data(fd)
+        SqlInsertParsedMany(_, _, _, _) => QdbPgwire.no_data(fd)
+        SqlInsertNotInsert => -1
+    if insert_description != -1
+        return insert_description
+    drop_result = QdbSqlDrop.parse(sql)
+    drop_description = match drop_result
+        SqlDropError(err) => QdbPgwire.error_response(fd, &err.message, &"0A000")
+        SqlDropParsed(_, _) => QdbPgwire.no_data(fd)
+        SqlDropNotDrop => -1
+    if drop_description != -1
+        return drop_description
+    alter_result = QdbPgwire.parse_alter_if_statement(sql)
+    alter_description = match alter_result
+        SqlAlterError(err) => QdbPgwire.error_response(fd, &err.message, &"0A000")
+        SqlAlterParsed(_, _, _, _) => QdbPgwire.no_data(fd)
+        SqlAlterConstraintParsed(_, _, _, _) => QdbPgwire.no_data(fd)
+        SqlAlterForeignKeyParsed(_, _, _, _, _, _, _) => QdbPgwire.no_data(fd)
+        SqlAlterDropConstraintParsed(_, _, _) => QdbPgwire.no_data(fd)
+        SqlAlterNotAlter => -1
+    if alter_description != -1
+        return alter_description
+    mutation_result = QdbSqlMutation.parse(sql)
+    mutation_description = match mutation_result
+        SqlMutationError(err) => QdbPgwire.error_response(fd, &err.message, &"0A000")
+        SqlMutationParsed(table_name, _, _, _, _, returning) =>
+            if returning.len() > 0
+                match open_table(data_dir, &table_name)
+                    TableError(err) => QdbPgwire.error_response(fd, &err.message, &"42P01")
+                    TableOk(table) =>
+                        match QdbPgwire.returning_projection(&table, &returning)
+                            PgReturningProjectionError(err) => QdbPgwire.sql_error(fd, &err, &"00000")
+                            PgReturningProjectionIndexes(indexes) => QdbPgwire.send_projected_row_description(fd, &table, &indexes)
+            else
+                QdbPgwire.no_data(fd)
+        SqlMutationNotMutation => -1
+    if mutation_description != -1
+        return mutation_description
+    scalar_sql = QdbPgwire.scalar_filter_source(sql)
+    if scalar_sql.len() > 0
+        scalar_description_result = match SqlQuery.parse(&scalar_sql)
+            SqlQueryParseError(err) => QdbPgwire.error_response(fd, &err.message, &"0A000")
+            SqlQueryParsed(query) =>
+                if query.select_all || query.columns.len() != 1 || !query.has_filter || query.has_order || query.has_limit
+                    QdbPgwire.error_response(fd, &"unsupported scalar filter query", &"0A000")
+                else
+                    QdbPgwire.scalar_description(fd)
+        return scalar_description_result
+    match SqlQuery.parse(sql)
+        SqlQueryParseError(err) => QdbPgwire.error_response(fd, &err.message, &"0A000")
+        SqlQueryParsed(query) =>
+            if QdbPgwire.ordered_scalar_lookup(&query)
+                QdbPgwire.ordered_scalar_description(fd, data_dir, &query)
+            elsif !query.select_all || query.has_filter || query.has_order || query.has_limit
+                QdbPgwire.error_response(fd, &"simple-query port currently accepts SELECT * FROM table without clauses", &"0A000")
+            else
+                match open_table(data_dir, &query.table_name)
+                    TableError(err) => QdbPgwire.error_response(fd, &err.message, &"42P01")
+                    TableOk(table) => QdbPgwire.send_row_description(fd, &table)
+
+static QdbPgwire.run_query(fd: Int, data_dir: &String, sql: &String, description_sent: Bool) -> Int ! io, alloc
+    if QdbPgwire.is_schema_columns_query(sql)
+        return QdbPgwire.run_schema_columns(fd, data_dir, sql, description_sent)
+    scalar_sql = QdbPgwire.scalar_filter_source(sql)
+    if scalar_sql.len() > 0
+        return QdbPgwire.run_scalar_filter(fd, data_dir, &scalar_sql, description_sent)
+    match SqlQuery.parse(sql)
+        SqlQueryParseError(err) => QdbPgwire.error_response(fd, &err.message, &"0A000")
+        SqlQueryParsed(query) =>
+            if QdbPgwire.ordered_scalar_lookup(&query)
+                QdbPgwire.run_ordered_scalar(fd, data_dir, &query, description_sent)
+            elsif !query.select_all || query.has_filter || query.has_order || query.has_limit
+                QdbPgwire.error_response(fd, &"simple-query port currently accepts SELECT * FROM table without clauses", &"0A000")
+            else
+                match open_table(data_dir, &query.table_name)
+                    TableError(err) => QdbPgwire.error_response(fd, &err.message, &"42P01")
+                    TableOk(table) =>
+                        if description_sent
+                            QdbPgwire.send_table_rows(fd, &table)
+                        else
+                            QdbPgwire.send_table(fd, &table)
+
+static QdbPgwire.ordered_scalar_lookup(query: &SqlQuery) -> Bool ! alloc
+    if query.select_all || query.columns.len() != 1 || query.has_filter || !query.has_order || query.order_columns.len() != 1 || !query.has_limit || query.limit_lo != 0 || query.limit_hi != 1
+        return false
+    column = query.columns.get(0)
+    order_column = query.order_columns.get(0)
+    if column.eq(&order_column) == 0
+        return false
+    true
+
+static QdbPgwire.ordered_scalar_description(fd: Int, data_dir: &String, query: &SqlQuery) -> Int ! io, alloc
+    match open_table(data_dir, &query.table_name)
+        TableError(err) => QdbPgwire.error_response(fd, &err.message, &"42P01")
+        TableOk(table) =>
+            column_name = query.columns.get(0)
+            column_index = sql_column_index(&table, &column_name)
+            if column_index < 0
+                QdbPgwire.error_response(fd, &("column `" + column_name + "` does not exist"), &"42703")
+            else
+                column = table.meta.columns.get(column_index)
+                if column.tag != TAG_STRING && column.tag != TAG_VARCHAR && column.tag != TAG_SYMBOL
+                    QdbPgwire.error_response(fd, &"ordered scalar lookup currently requires a text column", &"0A000")
+                else
+                    QdbPgwire.send_single_column_description(fd, &query.column_labels.get(0), column.tag)
+
+static QdbPgwire.send_single_column_description(fd: Int, name: &String, tag: Int) -> Int ! io, alloc
+    desc = Bytes.new(name.len() + 21)
+    QdbPgwire.set_i16(&mut desc, 0, 1)
+    desc.write_str(2, name)
+    desc.set_u8(name.len() + 2, 0)
+    offset = name.len() + 3
+    QdbPgwire.set_i32(&mut desc, offset, 0)
+    QdbPgwire.set_i16(&mut desc, offset + 4, 0)
+    QdbPgwire.set_i32(&mut desc, offset + 6, QdbPgwire.pg_oid(tag))
+    QdbPgwire.set_i16(&mut desc, offset + 10, QdbPgwire.pg_type_size(tag))
+    QdbPgwire.set_i32(&mut desc, offset + 12, -1)
+    QdbPgwire.set_i16(&mut desc, offset + 16, 0)
+    QdbPgwire.send_message(fd, 84, &desc, desc.len())
+
+static QdbPgwire.run_ordered_scalar(fd: Int, data_dir: &String, query: &SqlQuery, description_sent: Bool) -> Int ! io, alloc
+    match open_table(data_dir, &query.table_name)
+        TableError(err) => QdbPgwire.error_response(fd, &err.message, &"42P01")
+        TableOk(table) =>
+            column_name = query.columns.get(0)
+            column_index = sql_column_index(&table, &column_name)
+            if column_index < 0
+                QdbPgwire.error_response(fd, &("column `" + column_name + "` does not exist"), &"42703")
+            else
+                column = table.meta.columns.get(column_index)
+                if column.tag != TAG_STRING && column.tag != TAG_VARCHAR && column.tag != TAG_SYMBOL
+                    QdbPgwire.error_response(fd, &"ordered scalar lookup currently requires a text column", &"0A000")
+                else
+                    match query.run(data_dir)
+                        SqlQueryRunError(err) => QdbPgwire.error_response(fd, &err.message, &"22000")
+                        SqlQueryOutput(output) =>
+                            if !description_sent && QdbPgwire.send_single_column_description(fd, &query.column_labels.get(0), column.tag) != 0
+                                return -1
+                            header_end = 0
+                            while header_end < output.len() && output.char(header_end) != 10
+                                header_end = header_end + 1
+                            if header_end >= output.len()
+                                return QdbPgwire.error_response(fd, &"invalid ordered scalar query output", &"58000")
+                            row_start = header_end + 1
+                            if row_start >= output.len()
+                                QdbPgwire.command_complete(fd, &d"SELECT 0")
+                            else
+                                row_end = row_start
+                                while row_end < output.len() && output.char(row_end) != 10
+                                    row_end = row_end + 1
+                                value = output.slice(row_start, row_end)
+                                body = Bytes.new(value.len() + 6)
+                                QdbPgwire.set_i16(&mut body, 0, 1)
+                                QdbPgwire.set_i32(&mut body, 2, value.len())
+                                body.write_str(6, &value)
+                                if QdbPgwire.send_message(fd, 68, &body, body.len()) != 0
+                                    return -1
+                                QdbPgwire.command_complete(fd, &d"SELECT 1")
+
+static QdbPgwire.run_scalar_filter(fd: Int, data_dir: &String, sql: &String, description_sent: Bool) -> Int ! io, alloc
+    match SqlQuery.parse(sql)
+        SqlQueryParseError(err) => QdbPgwire.error_response(fd, &err.message, &"0A000")
+        SqlQueryParsed(query) =>
+            if query.select_all || query.columns.len() != 1 || !query.has_filter || query.has_order || query.has_limit
+                QdbPgwire.error_response(fd, &"unsupported scalar filter query", &"0A000")
+            else
+                filter_value_supported = match query.filters.get(0)
+                    SqlCompareFilter(_, Text(_), SqlEq) => true
+                    _ => false
+                filter_value = match query.filters.get(0)
+                    SqlCompareFilter(_, Text(value), SqlEq) => value.clone()
+                    _ => d""
+                if !filter_value_supported
+                    return QdbPgwire.error_response(fd, &"scalar filter requires a text equality", &"0A000")
+                match query.run(data_dir)
+                    SqlQueryRunError(err) => QdbPgwire.error_response(fd, &err.message, &"42P01")
+                    SqlQueryOutput(output) =>
+                        column_label = query.column_labels.get(0)
+                        row_count = QdbPgwire.count_tsv_rows(&output, &column_label, &filter_value)
+                        if row_count < 0
+                            QdbPgwire.error_response(fd, &"cannot safely count scalar filter result rows", &"0A000")
+                        else
+                            QdbPgwire.scalar_rows(fd, row_count, description_sent)
+
+static QdbPgwire.scalar_filter_source(sql: &String) -> String ! alloc
+    prefix = "SELECT 1 FROM "
+    if sql.len() <= prefix.len()
+        return ""
+    index = 0
+    matches = true
+    while index < prefix.len()
+        actual = sql.char(index)
+        expected = prefix.char(index)
+        if actual >= 97 && actual <= 122
+            actual = actual - 32
+        if actual != expected
+            matches = false
+        index = index + 1
+    if !matches
+        return ""
+    suffix = sql.slice(prefix.len(), sql.len())
+    candidate = "SELECT * FROM " + suffix
+    match SqlQuery.parse(&candidate)
+        SqlQueryParseError(_) => ""
+        SqlQueryParsed(query) =>
+            if !query.select_all || !query.has_filter || query.filters.len() != 1 || query.has_order || query.has_limit
+                ""
+            else
+                filter = query.filters.get(0)
+                column = match filter
+                    SqlCompareFilter(name, Text(_), SqlEq) => name.clone()
+                    _ => ""
+                if column.len() == 0
+                    ""
+                else
+                    "SELECT " + column + " FROM " + suffix
+
+static QdbPgwire.is_schema_columns_query(sql: &String) -> Bool ! alloc
+    marker = d"from information_schema.columns"
+    offset = 0
+    while offset + marker.len() <= sql.len()
+        if QdbPgwire.ascii_prefix_ci(sql, offset, &marker)
+            return true
+        offset = offset + 1
+    false
+
+static QdbPgwire.ascii_prefix_ci(sql: &String, offset: Int, expected: &String) -> Bool
+    if offset < 0 || offset + expected.len() > sql.len()
+        return false
+    index = 0
+    while index < expected.len()
+        actual = sql.char(offset + index)
+        wanted = expected.char(index)
+        if actual >= 65 && actual <= 90
+            actual = actual + 32
+        if wanted >= 65 && wanted <= 90
+            wanted = wanted + 32
+        if actual != wanted
+            return false
+        index = index + 1
+    true
+
+static QdbPgwire.schema_columns_table(sql: &String) -> String ! alloc
+    prefix = d"SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = '"
+    suffix = d"' ORDER BY ordinal_position"
+    if sql.len() <= prefix.len() + suffix.len() || !QdbPgwire.ascii_prefix_ci(sql, 0, &prefix)
+        return d""
+    suffix_start = sql.len() - suffix.len()
+    if !QdbPgwire.ascii_prefix_ci(sql, suffix_start, &suffix)
+        return d""
+    literal = sql.slice(prefix.len(), suffix_start)
+    table_name = d""
+    index = 0
+    while index < literal.len()
+        character = literal.char(index)
+        if character == 39
+            if index + 1 >= literal.len() || literal.char(index + 1) != 39
+                return d""
+            table_name = table_name + "'"
+            index = index + 2
+        else
+            table_name = table_name + String.from_char(character)
+            index = index + 1
+    table_name
+
+static QdbPgwire.schema_column_type(tag: Int) -> String ! alloc
+    if tag == TAG_BOOLEAN
+        d"boolean"
+    elsif tag == TAG_BYTE || tag == TAG_SHORT
+        d"smallint"
+    elsif tag == TAG_CHAR
+        d"character"
+    elsif tag == TAG_INT
+        d"integer"
+    elsif tag == TAG_LONG
+        d"bigint"
+    elsif tag == TAG_DATE
+        d"date"
+    elsif tag == TAG_TIMESTAMP
+        d"timestamp with time zone"
+    elsif tag == TAG_FLOAT
+        d"real"
+    elsif tag == TAG_DOUBLE
+        d"double precision"
+    elsif tag == TAG_STRING || tag == TAG_SYMBOL || tag == TAG_VARCHAR
+        d"text"
+    else
+        d"USER-DEFINED"
+
+static QdbPgwire.send_schema_columns_description(fd: Int) -> Int ! io, alloc
+    desc = Bytes.new(60)
+    QdbPgwire.set_i16(&mut desc, 0, 2)
+    desc.write_str(2, &d"column_name")
+    offset = 13
+    desc.set_u8(offset, 0)
+    offset = offset + 1
+    QdbPgwire.set_i32(&mut desc, offset, 0)
+    offset = offset + 4
+    QdbPgwire.set_i16(&mut desc, offset, 0)
+    offset = offset + 2
+    QdbPgwire.set_i32(&mut desc, offset, 25)
+    offset = offset + 4
+    QdbPgwire.set_i16(&mut desc, offset, 0 - 1)
+    offset = offset + 2
+    QdbPgwire.set_i32(&mut desc, offset, 0 - 1)
+    offset = offset + 4
+    QdbPgwire.set_i16(&mut desc, offset, 0)
+    offset = offset + 2
+    desc.write_str(offset, &d"data_type")
+    offset = offset + 9
+    desc.set_u8(offset, 0)
+    offset = offset + 1
+    QdbPgwire.set_i32(&mut desc, offset, 0)
+    offset = offset + 4
+    QdbPgwire.set_i16(&mut desc, offset, 0)
+    offset = offset + 2
+    QdbPgwire.set_i32(&mut desc, offset, 25)
+    offset = offset + 4
+    QdbPgwire.set_i16(&mut desc, offset, 0 - 1)
+    offset = offset + 2
+    QdbPgwire.set_i32(&mut desc, offset, 0 - 1)
+    offset = offset + 4
+    QdbPgwire.set_i16(&mut desc, offset, 0)
+    offset = offset + 2
+    QdbPgwire.send_message(fd, 84, &desc, offset)
+
+static QdbPgwire.send_schema_columns_row(fd: Int, name: &String, data_type: &String) -> Int ! io, alloc
+    row = Bytes.new(name.len() + data_type.len() + 10)
+    QdbPgwire.set_i16(&mut row, 0, 2)
+    QdbPgwire.set_i32(&mut row, 2, name.len())
+    row.write_str(6, name)
+    offset = 6 + name.len()
+    QdbPgwire.set_i32(&mut row, offset, data_type.len())
+    offset = offset + 4
+    row.write_str(offset, data_type)
+    offset = offset + data_type.len()
+    QdbPgwire.send_message(fd, 68, &row, offset)
+
+static QdbPgwire.run_schema_columns(fd: Int, data_dir: &String, sql: &String, description_sent: Bool) -> Int ! io, alloc
+    table_name = QdbPgwire.schema_columns_table(sql)
+    if table_name.len() == 0
+        return QdbPgwire.error_response(fd, &"unsupported information_schema.columns query shape", &"0A000")
+    match open_table(data_dir, &table_name)
+        TableError(err) => QdbPgwire.sql_error(fd, &err.message, &"42P01")
+        TableOk(table) =>
+            if !description_sent && QdbPgwire.send_schema_columns_description(fd) != 0
+                return 1
+            column_index = 0
+            while column_index < table.meta.column_count
+                column = table.meta.columns.get(column_index)
+                data_type = QdbPgwire.schema_column_type(column.tag)
+                if QdbPgwire.send_schema_columns_row(fd, &column.name, &data_type) != 0
+                    return 1
+                column_index = column_index + 1
+            QdbPgwire.command_complete(fd, &("SELECT " + table.meta.column_count.to_str()))
+
+static QdbPgwire.count_tsv_rows(output: &String, column_label: &String, filter_value: &String) -> Int ! alloc
+    header = column_label + "\n"
+    if output.len() < header.len() || output.slice(0, header.len()).eq(&header) == 0
+        return -1
+    expected_value = filter_value + "\n"
+    if expected_value.len() == 0
+        return -1
+    row_count = 0
+    offset = header.len()
+    while offset < output.len()
+        next_end = offset + expected_value.len()
+        if next_end > output.len() || output.slice(offset, next_end).eq(&expected_value) == 0
+            return -1
+        row_count = row_count + 1
+        offset = next_end
+    row_count
+
+static QdbPgwire.scalar_description(fd: Int) -> Int ! io, alloc
+    desc = Bytes.new(22)
+    QdbPgwire.set_i16(&mut desc, 0, 1)
+    desc.write_str(2, &d"1")
+    desc.set_u8(3, 0)
+    QdbPgwire.set_i32(&mut desc, 4, 0)
+    QdbPgwire.set_i16(&mut desc, 8, 0)
+    QdbPgwire.set_i32(&mut desc, 10, 23)
+    QdbPgwire.set_i16(&mut desc, 14, 4)
+    QdbPgwire.set_i32(&mut desc, 16, -1)
+    QdbPgwire.set_i16(&mut desc, 20, 0)
+    QdbPgwire.send_message(fd, 84, &desc, 22)
+
+static QdbPgwire.scalar_rows(fd: Int, row_count: Int, description_sent: Bool) -> Int ! io, alloc
+    if !description_sent && QdbPgwire.scalar_description(fd) != 0
+        return 1
+    row = 0
+    while row < row_count
+        body = Bytes.new(7)
+        QdbPgwire.set_i16(&mut body, 0, 1)
+        QdbPgwire.set_i32(&mut body, 2, 1)
+        body.set_u8(6, 49)
+        if QdbPgwire.send_message(fd, 68, &body, 7) != 0
+            return 1
+        row = row + 1
+    tag = "SELECT " + row_count.to_str()
+    complete = Bytes.new(tag.len() + 1)
+    complete.write_str(0, &tag)
+    complete.set_u8(tag.len(), 0)
+    QdbPgwire.send_message(fd, 67, &complete, tag.len() + 1)
+
+static QdbPgwire.parse_statement(body: &Bytes) -> String ! alloc
+    if body.len() < 4
+        return ""
+    name_end = 0
+    while name_end < body.len() && body.get_u8(name_end) != 0
+        name_end = name_end + 1
+    if name_end != 0 || name_end + 1 >= body.len()
+        return ""
+    query_start = name_end + 1
+    query_end = query_start
+    while query_end < body.len() && body.get_u8(query_end) != 0
+        query_end = query_end + 1
+    if query_end == body.len() || query_end + 3 > body.len()
+        return ""
+    parameter_types = QdbPgwire.get_i16(body, query_end + 1)
+    if parameter_types < 0 || query_end + 3 + parameter_types * 4 != body.len()
+        return ""
+    bytes_view(body, query_start, query_end - query_start).to_str()
+
+static QdbPgwire.bind_statement(body: &Bytes, statement: &String) -> String ! alloc
+    if statement.len() == 0 || body.len() < 8
+        return ""
+    portal_end = 0
+    while portal_end < body.len() && body.get_u8(portal_end) != 0
+        portal_end = portal_end + 1
+    statement_start = portal_end + 1
+    statement_end = statement_start
+    while statement_end < body.len() && body.get_u8(statement_end) != 0
+        statement_end = statement_end + 1
+    if portal_end != 0 || statement_end == body.len()
+        return ""
+    if statement_end != statement_start
+        return ""
+    offset = statement_end + 1
+    if offset + 2 > body.len()
+        return ""
+    format_count = QdbPgwire.get_i16(body, offset)
+    if format_count < 0 || format_count > 1 || offset + 2 + format_count * 2 > body.len()
+        return ""
+    format_offset = offset + 2
+    format_index = 0
+    while format_index < format_count
+        current_format = QdbPgwire.get_i16(body, format_offset + format_index * 2)
+        if current_format != 0
+            return ""
+        format_index = format_index + 1
+    offset = format_offset + format_count * 2
+    if offset + 2 > body.len()
+        return ""
+    parameter_count = QdbPgwire.get_i16(body, offset)
+    offset = offset + 2
+    if parameter_count < 0
+        return ""
+    parameters = List.new[String]()
+    parameter_index = 0
+    while parameter_index < parameter_count
+        if offset + 4 > body.len()
+            return ""
+        value_length = QdbPgwire.get_i32(body, offset)
+        offset = offset + 4
+        if value_length < -1 || (value_length >= 0 && offset + value_length > body.len())
+            return ""
+        if value_length == -1
+            parameters.push(d"NULL")
+        else
+            parameters.push(QdbPgwire.quote_bind_text(body, offset, value_length))
+            offset = offset + value_length
+        parameter_index = parameter_index + 1
+    if offset + 2 > body.len()
+        return ""
+    result_format_count = QdbPgwire.get_i16(body, offset)
+    if result_format_count != 0 || offset + 2 != body.len()
+        return ""
+    QdbPgwire.substitute_parameters(statement, &parameters)
+
+static QdbPgwire.quote_bind_text(body: &Bytes, offset: Int, length: Int) -> String ! alloc
+    quoted = d"'"
+    segment_start = offset
+    index = offset
+    end = offset + length
+    while index < end
+        if body.get_u8(index) == 39
+            quoted = quoted + bytes_view(body, segment_start, index - segment_start).to_str() + "''"
+            segment_start = index + 1
+        index = index + 1
+    quoted = quoted + bytes_view(body, segment_start, end - segment_start).to_str() + "'"
+    quoted
+
+static QdbPgwire.substitute_parameters(statement: &String, parameters: &List[String]) -> String ! alloc
+    output = d""
+    index = 0
+    in_string = false
+    while index < statement.len()
+        character = statement.char(index)
+        if character == 39
+            output = output + statement.slice(index, index + 1)
+            if in_string && index + 1 < statement.len() && statement.char(index + 1) == 39
+                output = output + "'"
+                index = index + 2
+            else
+                in_string = !in_string
+                index = index + 1
+        elsif !in_string && character == 36
+            digit_start = index + 1
+            digit_end = digit_start
+            while digit_end < statement.len() && statement.char(digit_end) >= 48 && statement.char(digit_end) <= 57
+                digit_end = digit_end + 1
+            if digit_end == digit_start
+                output = output + "$"
+                index = index + 1
+            else
+                number = 0
+                digit_index = digit_start
+                while digit_index < digit_end
+                    number = number * 10 + statement.char(digit_index) - 48
+                    digit_index = digit_index + 1
+                if number <= 0 || number > parameters.len()
+                    return ""
+                output = output + parameters.get(number - 1)
+                index = digit_end
+        else
+            output = output + statement.slice(index, index + 1)
+            index = index + 1
+    output
+
+static QdbPgwire.execute_query(fd: Int, data_dir: &String, sql: &String, description_sent: Bool) -> Int ! io, alloc
+    if sql.len() == 0
+        return QdbPgwire.error_response(fd, &"no bound PostgreSQL portal", &"34000")
+    normalized = QdbPgwire.normalize_limit_offset(sql)
+    if QdbPgwire.is_schema_columns_query(&normalized)
+        return QdbPgwire.run_schema_columns(fd, data_dir, &normalized, description_sent)
+    count_source = QdbPgwire.count_star_source(&normalized)
+    if count_source.len() > 0
+        return QdbPgwire.run_count_star(fd, data_dir, &count_source, !description_sent)
+    pluck_execution = match QdbPgwire.parse_json_pluck(&normalized)
+        PgJsonPluckError(err) => QdbPgwire.sql_error(fd, &err, &"0A000")
+        PgJsonPluckParsed(inner, column) => QdbPgwire.run_json_pluck(fd, data_dir, &inner, &column, !description_sent)
+        PgJsonPluckNotPluck => -2
+    if pluck_execution != -2
+        return pluck_execution
+    with_many_execution = match QdbPgwire.parse_json_with_many(&normalized)
+        PgJsonWithManyError(err) => QdbPgwire.sql_error(fd, &err, &"0A000")
+        PgJsonWithManyParsed(inner, child, foreign_key, key, aggregate) => QdbPgwire.run_json_with_many(fd, data_dir, &inner, &child, &foreign_key, &key, aggregate, !description_sent)
+        PgJsonWithManyNotQuery => -2
+    if with_many_execution != -2
+        return with_many_execution
+    returning_source = QdbPgwire.json_returning_source(&normalized)
+    if returning_source.len() > 0
+        return QdbPgwire.run_json_returning(fd, data_dir, &returning_source, !description_sent)
+    json_select_source = QdbPgwire.json_select_source(&normalized)
+    if json_select_source.len() > 0
+        return QdbPgwire.run_json_select(fd, data_dir, &json_select_source, QdbPgwire.json_select_aggregate(&normalized), !description_sent)
+    QdbPgwire.run_sql_statement(fd, data_dir, &normalized, true)
+
+static QdbPgwire.pg_oid(tag: Int) -> Int
+    if tag == TAG_BOOLEAN
+        16
+    elsif tag == TAG_BYTE || tag == TAG_SHORT
+        21
+    elsif tag == TAG_INT
+        23
+    elsif tag == TAG_LONG
+        20
+    elsif tag == TAG_FLOAT
+        700
+    elsif tag == TAG_DOUBLE
+        701
+    elsif tag == TAG_DATE
+        1082
+    elsif tag == TAG_TIMESTAMP
+        1114
+    else
+        25
+
+static QdbPgwire.pg_type_size(tag: Int) -> Int
+    if tag == TAG_BOOLEAN
+        1
+    elsif tag == TAG_BYTE || tag == TAG_SHORT
+        2
+    elsif tag == TAG_INT || tag == TAG_FLOAT || tag == TAG_DATE
+        4
+    elsif tag == TAG_LONG || tag == TAG_DOUBLE || tag == TAG_TIMESTAMP
+        8
+    else
+        -1
+
+static QdbPgwire.send_table(fd: Int, table: &Table) -> Int ! io, alloc
+    if QdbPgwire.send_row_description(fd, table) != 0
+        return 1
+    QdbPgwire.send_table_rows(fd, table)
+
+static QdbPgwire.send_row_description(fd: Int, table: &Table) -> Int ! io, alloc
+    indexes = List.new[Int]()
+    index = 0
+    while index < table.meta.column_count
+        indexes.push(index)
+        index = index + 1
+    QdbPgwire.send_projected_row_description(fd, table, &indexes)
+
+static QdbPgwire.send_projected_row_description(fd: Int, table: &Table, indexes: &List[Int]) -> Int ! io, alloc
+    count = indexes.len()
+    desc_size = 2
+    size_index = 0
+    while size_index < count
+        column_index = *indexes.get(size_index)
+        desc_size = desc_size + table.meta.columns.get(column_index).name.len() + 19
+        size_index = size_index + 1
+    desc = Bytes.new(desc_size)
+    QdbPgwire.set_i16(&mut desc, 0, count)
+    offset = 2
+    index = 0
+    while index < count
+        column = table.meta.columns.get(*indexes.get(index))
+        desc.write_str(offset, &column.name)
+        offset = offset + column.name.len()
+        desc.set_u8(offset, 0)
+        offset = offset + 1
+        QdbPgwire.set_i32(&mut desc, offset, 0)
+        offset = offset + 4
+        QdbPgwire.set_i16(&mut desc, offset, 0)
+        offset = offset + 2
+        QdbPgwire.set_i32(&mut desc, offset, QdbPgwire.pg_oid(column.tag))
+        offset = offset + 4
+        QdbPgwire.set_i16(&mut desc, offset, QdbPgwire.pg_type_size(column.tag))
+        offset = offset + 2
+        QdbPgwire.set_i32(&mut desc, offset, -1)
+        offset = offset + 4
+        QdbPgwire.set_i16(&mut desc, offset, 0)
+        offset = offset + 2
+        index = index + 1
+    QdbPgwire.send_message(fd, 84, &desc, offset)
+
+static QdbPgwire.send_table_rows(fd: Int, table: &Table) -> Int ! io, alloc
+    row = 0
+    while row < table.row_count
+        if QdbPgwire.send_row(fd, table, row) != 0
+            return 1
+        row = row + 1
+    tag = "SELECT " + table.row_count.to_str()
+    complete = Bytes.new(tag.len() + 1)
+    complete.write_str(0, &tag)
+    complete.set_u8(tag.len(), 0)
+    QdbPgwire.send_message(fd, 67, &complete, tag.len() + 1)
+
+static QdbPgwire.send_row(fd: Int, table: &Table, row: Int) -> Int ! io, alloc
+    indexes = List.new[Int]()
+    index = 0
+    while index < table.meta.column_count
+        indexes.push(index)
+        index = index + 1
+    QdbPgwire.send_projected_row(fd, table, row, &indexes)
+
+static QdbPgwire.send_projected_row(fd: Int, table: &Table, row: Int, indexes: &List[Int]) -> Int ! io, alloc
+    count = indexes.len()
+    values = List.new[String]()
+    size = 2
+    index = 0
+    while index < count
+        column_index = *indexes.get(index)
+        value = table.columns.get(column_index).get(row)
+        is_null = match value
+            Null => true
+            _ => false
+        text = match value
+            Null => ""
+            Boolean(boolean) =>
+                if boolean
+                    "t"
+                else
+                    "f"
+            _ => scalar_to_string(&value)
+        text_len = text.len()
+        values.push(text)
+        size = size + 4
+        if !is_null
+            size = size + text_len
+        index = index + 1
+    if size > PG_MAX_PACKET - 4
+        QdbPgwire.error_response(fd, &"PostgreSQL row exceeds maximum message size", &"54000")
+        return 1
+    body = Bytes.new(size)
+    QdbPgwire.set_i16(&mut body, 0, count)
+    offset = 2
+    index = 0
+    while index < count
+        column_index = *indexes.get(index)
+        value = table.columns.get(column_index).get(row)
+        is_null = match value
+            Null => true
+            _ => false
+        if is_null
+            QdbPgwire.set_i32(&mut body, offset, -1)
+            offset = offset + 4
+        else
+            text = values.get(index)
+            QdbPgwire.set_i32(&mut body, offset, text.len())
+            offset = offset + 4
+            body.write_str(offset, &text)
+            offset = offset + text.len()
+        index = index + 1
+    QdbPgwire.send_message(fd, 68, &body, offset)

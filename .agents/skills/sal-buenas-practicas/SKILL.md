@@ -48,7 +48,12 @@ nuevo o un helper de `tests/support/`.
    copiar, `&T`/`&mut T` con lifetimes y elisión, liberación por glue al salir de ámbito. No
    escribas liberaciones a mano, no añadas lógica de memoria a pases heredados y no uses
    `@arena` para evitar pensar el ownership.
-7. **Límites del lenguaje.** No amplíes la superficie de SAL, no inventes códigos `E_*` y no
+7. **`d"…"` solo si hace falta la copia.** El literal normal basta mientras se pueda prestar;
+   `d"…"` reserva un `String` con dueño (y arrastra `alloc`), así que se usa únicamente cuando
+   el valor tiene que poseerse: guardarse en un struct o lista, devolverse con dueño o
+   mutarse. En una concatenación con `+` **nunca** hace falta: `d"clave=" + v` se escribe
+   `"clave=" + v` (`Style/PlusLiteral` lo corrige).
+8. **Límites del lenguaje.** No amplíes la superficie de SAL, no inventes códigos `E_*` y no
    parchees `../sal` para que entre el código. Lo no soportado se modela de otra forma o se
    reporta como incidencia del compilador (ver `qdb-sal-port`).
 
@@ -70,6 +75,7 @@ nuevo o un helper de `tests/support/`.
 - [ ] ¿Dos tipos repiten un algoritmo que podría ser método provisto?
 - [ ] ¿Los recorridos son `each`/`map`/`filter`/`reduce` con lambda?
 - [ ] ¿Receptores y efectos son los mínimos correctos?
+- [ ] ¿Cada `d"…"` es una copia imprescindible y ninguno aparece dentro de un `+`?
 - [ ] ¿`standard check` pasa sin avisos y `sal fmt` no cambia nada?
 - [ ] ¿Hay test ejecutable del comportamiento, con expectativa escrita a mano?
 

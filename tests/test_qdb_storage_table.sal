@@ -45,8 +45,27 @@ fn main() -> Int ! io, alloc
                                                                     if tag.eq(&d"héllo") == 0
                                                                         10
                                                                     else
-                                                                        0
+                                                                        check_day_table()
                                                                 _ => 11
                                                     _ => 12
                                         _ => 13
                     _ => 13
+
+fn check_day_table() -> Int ! io, alloc
+    match open_table(&d"tests/fixtures/h2", &d"days")
+        TableError(_) => 20
+        TableOk(table) =>
+            if table.meta.partition_by != PARTITION_BY_DAY
+                21
+            elsif table.txn.partitions.len() != 2
+                22
+            elsif table.txn.partitions.get(1).name_txn != 1
+                23
+            elsif table.row_count != 4
+                24
+            else
+                expected = d"ts\tid\tnote\tlocation\n2020-01-02T03:04:05.000000Z\t1\talpha\tmadrid\n2020-01-02T23:00:00.000000Z\t2\tNULL\tNULL\n2020-01-03T00:00:00.000000Z\t3\tbeta\tmadrid\n2020-01-03T12:30:00.000000Z\tNULL\t東京\t東京\n"
+                if render_table_tsv(&table).eq(&expected) == 0
+                    25
+                else
+                    0

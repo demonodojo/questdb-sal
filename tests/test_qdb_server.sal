@@ -1,0 +1,17 @@
+import "../src/qdb_server.sal"
+
+fn main() -> Int ! io, alloc
+    decoded_key_query = QdbServer.query_parameter(&d"/exec?%71uery=SELECT+%CE%B2")
+    if decoded_key_query.eq(&d"SELECT β") == 0
+        return 1
+    query_after_other_parameter = QdbServer.query_parameter(&d"/exec?x=1&query=SELECT+id")
+    if query_after_other_parameter.eq(&d"SELECT id") == 0
+        return 2
+    bad_escape = QdbServer.query_parameter(&d"/exec?query=SELECT+%Q0")
+    if bad_escape.len() != 0
+        return 3
+    if QdbServer.parse_port(&d"9000") != 9000
+        return 4
+    if QdbServer.parse_port(&d"65536") != 0
+        return 5
+    0

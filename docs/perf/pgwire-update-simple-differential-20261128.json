@@ -1,0 +1,34 @@
+{
+  "sql": "UPDATE schema_migrations SET version = '002' WHERE version = '001'",
+  "parameters": [],
+  "setup_sql": [
+    "CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())",
+    "INSERT INTO schema_migrations (version) VALUES ('001')"
+  ],
+  "data_dir": "/home/jmdiez/Trabajo/demonodojo/questdb-sal/tests/fixtures/h1",
+  "sal_commit": "a02b6019ba13833de90c7a04aaf8e1c570e4d01a+dirty",
+  "rust_commit": "19b5bae5a8f28e449bac880c99dd28ac51050553+dirty",
+  "fixture_manifest_sha256": "f9ef0155d91ebc3e64c04923cebc9e7b7caa1e86886b5415742a8d7249d01d2b",
+  "protocol": "PostgreSQL v3 simple-query; SQL response packets through ReadyForQuery",
+  "exact_packet_match": true,
+  "sal_packets": [
+    {
+      "kind": "C",
+      "body_hex": "555044415445203100"
+    },
+    {
+      "kind": "Z",
+      "body_hex": "49"
+    }
+  ],
+  "rust_packets": [
+    {
+      "kind": "C",
+      "body_hex": "555044415445203100"
+    },
+    {
+      "kind": "Z",
+      "body_hex": "49"
+    }
+  ]
+}

@@ -1,0 +1,637 @@
+{
+  "questdb_rust_commit": "19b5bae5a8f28e449bac880c99dd28ac51050553",
+  "sal_commit": "6a0942a4ccdb44727d7948bcaee4508573a27b2d",
+  "comparison": "same SQL statements against independent temporary databases; compare HTTP status and ordered SELECT values (id,note); Rust shim exposes no column metadata",
+  "statements": [
+    "CREATE TABLE items (id BIGINT, note TEXT, score INT)",
+    "INSERT INTO items (id, note, score) VALUES (1, 'uno', 5)",
+    "INSERT INTO items (id, note, score) VALUES (2, '東京', 9)",
+    "INSERT INTO items (id, note, score) VALUES (3, NULL, 12)",
+    "UPDATE items SET note = 'editado' WHERE note = '東京'",
+    "UPDATE items SET score = 99 WHERE id >= 2",
+    "UPDATE items SET score = 7 WHERE id = 99",
+    "UPDATE items SET score = 'invalid' WHERE id = 2",
+    "DELETE FROM items WHERE score != 99",
+    "DELETE FROM items WHERE id < 0",
+    "DROP TABLE missing",
+    "DROP TABLE items",
+    "DROP TABLE IF EXISTS items"
+  ],
+  "trace": [
+    {
+      "sql": "CREATE TABLE items (id BIGINT, note TEXT, score INT)",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "CREATE TABLE items (id BIGINT, note TEXT, score INT)",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 0,
+            "dataset": []
+          }
+        }
+      },
+      "rows": {
+        "sal": [],
+        "rust": []
+      }
+    },
+    {
+      "sql": "INSERT INTO items (id, note, score) VALUES (1, 'uno', 5)",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "INSERT INTO items (id, note, score) VALUES (1, 'uno', 5)",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 1,
+            "dataset": [
+              []
+            ]
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            1,
+            "uno",
+            5
+          ]
+        ],
+        "rust": [
+          [
+            1,
+            "uno",
+            5
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "INSERT INTO items (id, note, score) VALUES (2, '東京', 9)",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "INSERT INTO items (id, note, score) VALUES (2, '東京', 9)",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 1,
+            "dataset": [
+              []
+            ]
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "東京",
+            9
+          ]
+        ],
+        "rust": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "東京",
+            9
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "INSERT INTO items (id, note, score) VALUES (3, NULL, 12)",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "INSERT INTO items (id, note, score) VALUES (3, NULL, 12)",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 1,
+            "dataset": [
+              []
+            ]
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "東京",
+            9
+          ],
+          [
+            3,
+            null,
+            12
+          ]
+        ],
+        "rust": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "東京",
+            9
+          ],
+          [
+            3,
+            null,
+            12
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "UPDATE items SET note = 'editado' WHERE note = '東京'",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "UPDATE items SET note = 'editado' WHERE note = '東京'",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 1,
+            "dataset": [
+              []
+            ]
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "editado",
+            9
+          ],
+          [
+            3,
+            null,
+            12
+          ]
+        ],
+        "rust": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "editado",
+            9
+          ],
+          [
+            3,
+            null,
+            12
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "UPDATE items SET score = 99 WHERE id >= 2",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "UPDATE items SET score = 99 WHERE id >= 2",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 2,
+            "dataset": [
+              [],
+              []
+            ]
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ],
+        "rust": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "UPDATE items SET score = 7 WHERE id = 99",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "UPDATE items SET score = 7 WHERE id = 99",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 0,
+            "dataset": []
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ],
+        "rust": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "UPDATE items SET score = 'invalid' WHERE id = 2",
+      "mutation": {
+        "sal": {
+          "status": 400,
+          "response": {
+            "query": "UPDATE items SET score = 'invalid' WHERE id = 2",
+            "error": "invalid value for column `score`",
+            "position": null
+          }
+        },
+        "rust": {
+          "status": 400,
+          "response": {
+            "error": "invalid value for column `score`"
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ],
+        "rust": [
+          [
+            1,
+            "uno",
+            5
+          ],
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "DELETE FROM items WHERE score != 99",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "DELETE FROM items WHERE score != 99",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 1,
+            "dataset": [
+              []
+            ]
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ],
+        "rust": [
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "DELETE FROM items WHERE id < 0",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "DELETE FROM items WHERE id < 0",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 0,
+            "dataset": []
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ],
+        "rust": [
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "DROP TABLE missing",
+      "mutation": {
+        "sal": {
+          "status": 400,
+          "response": {
+            "query": "DROP TABLE missing",
+            "error": "table directory not found",
+            "position": null
+          }
+        },
+        "rust": {
+          "status": 400,
+          "response": {
+            "error": "table `missing` was not found under /tmp/qdb-crud-diff-fsai1951/rust"
+          }
+        }
+      },
+      "rows": {
+        "sal": [
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ],
+        "rust": [
+          [
+            2,
+            "editado",
+            99
+          ],
+          [
+            3,
+            null,
+            99
+          ]
+        ]
+      }
+    },
+    {
+      "sql": "DROP TABLE items",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "DROP TABLE items",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 0,
+            "dataset": []
+          }
+        }
+      },
+      "rows": {
+        "sal": {
+          "status": 400
+        },
+        "rust": {
+          "status": 400
+        }
+      }
+    },
+    {
+      "sql": "DROP TABLE IF EXISTS items",
+      "mutation": {
+        "sal": {
+          "status": 200,
+          "response": {
+            "query": "DROP TABLE IF EXISTS items",
+            "columns": [],
+            "timestamp": -1,
+            "dataset": [],
+            "count": 0
+          }
+        },
+        "rust": {
+          "status": 200,
+          "response": {
+            "row_count": 0,
+            "dataset": []
+          }
+        }
+      },
+      "rows": {
+        "sal": {
+          "status": 400
+        },
+        "rust": {
+          "status": 400
+        }
+      }
+    }
+  ],
+  "result": "match",
+  "mismatch": null
+}

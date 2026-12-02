@@ -1,0 +1,9 @@
+[package]
+name = "qdb-crud-http-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+qdb-sql = { path = "../../../../questdb-rust/crates/qdb-sql" }
+qdb-storage = { path = "../../../../questdb-rust/crates/qdb-storage" }
+qdb-types = { path = "../../../../questdb-rust/crates/qdb-types" }

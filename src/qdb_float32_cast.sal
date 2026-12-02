@@ -1,8 +1,9 @@
 import "qdb_types.sal"
 
-struct F32Cast
+struct Float32Bits
+    bits: Int
 
-static F32Cast.from_f64(value: Float) -> Float ! alloc
+static Float32Bits.from_f64(value: Float) -> Float32Bits ! alloc
     text = value.to_str()
     bits = str_to_f64_bits(&text)
     exponent = (bits >> 52) & 2047
@@ -11,30 +12,35 @@ static F32Cast.from_f64(value: Float) -> Float ! alloc
     if bits < 0
         sign = 2147483648
     if exponent == 2047
-        return value
+        if fraction == 0
+            return Float32Bits(sign | 2139095040)
+        return Float32Bits(sign | 2143289344)
     if exponent == 0
-        return f32_bits_to_float(sign)
+        return Float32Bits(sign)
     binary_exponent = exponent - 1023
     significand = fraction | 4503599627370496
     if binary_exponent > 127
-        return f32_bits_to_float(sign | 2139095040)
+        return Float32Bits(sign | 2139095040)
     if binary_exponent < -150
-        return f32_bits_to_float(sign)
+        return Float32Bits(sign)
     if binary_exponent < -126
         shift = 0 - binary_exponent - 97
-        mantissa = F32Cast.round_shift(significand, shift)
-        return f32_bits_to_float(sign | mantissa)
-    mantissa = F32Cast.round_shift(significand, 29)
+        mantissa = Float32Bits.round_shift(significand, shift)
+        return Float32Bits(sign | mantissa)
+    mantissa = Float32Bits.round_shift(significand, 29)
     if mantissa >= 16777216
         binary_exponent = binary_exponent + 1
         mantissa = 8388608
         if binary_exponent > 127
-            return f32_bits_to_float(sign | 2139095040)
+            return Float32Bits(sign | 2139095040)
     fraction32 = mantissa - 8388608
     exponent32 = binary_exponent + 127
-    f32_bits_to_float(sign | (exponent32 << 23) | fraction32)
+    Float32Bits(sign | (exponent32 << 23) | fraction32)
 
-static F32Cast.round_shift(value: Int, shift: Int) -> Int
+method Float32Bits.to_float(&self) -> Float
+    f32_bits_to_float(self.bits)
+
+static Float32Bits.round_shift(value: Int, shift: Int) -> Int
     truncated = value >> shift
     remainder = value & ((1 << shift) - 1)
     halfway = 1 << (shift - 1)

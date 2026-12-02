@@ -1,0 +1,114 @@
+import "../src/qdb_sql_alter.sal"
+
+fn main() -> Int ! alloc
+    parsed = QdbSqlAlter.parse(&d"ALTER TABLE Posts ADD COLUMN active boolean NOT NULL DEFAULT false")
+    parsed_status = match parsed
+        SqlAlterParsed(table, column, option, if_not_exists) =>
+            if table.eq(&d"posts") == 0 || column.name.eq(&d"active") == 0 || column.type_tag != TAG_BOOLEAN
+                1
+            elsif !option.not_null || option.default_expr.eq(&d"false") == 0 || if_not_exists
+                2
+            else
+                0
+        SqlAlterError(_) =>
+            3
+        SqlAlterNotAlter =>
+            4
+    if parsed_status != 0
+        return parsed_status
+    conditional = QdbSqlAlter.parse(&d"ALTER TABLE posts ADD IF NOT EXISTS score int DEFAULT 7;")
+    conditional_status = match conditional
+        SqlAlterParsed(table, column, option, if_not_exists) =>
+            if table.eq(&d"posts") == 0 || column.name.eq(&d"score") == 0 || !if_not_exists
+                5
+            elsif option.type_tag != TAG_INT || option.default_expr.eq(&d"7") == 0
+                6
+            else
+                0
+        SqlAlterError(_) =>
+            7
+        SqlAlterNotAlter =>
+            8
+    if conditional_status != 0
+        return conditional_status
+    unique_result = QdbSqlAlter.parse(&d"ALTER TABLE posts ADD COLUMN slug text UNIQUE")
+    unique_valid = match unique_result
+        SqlAlterParsed(_, column, option, _) => column.name.eq(&d"slug") != 0 && option.unique && !option.primary_key
+        _ => false
+    if !unique_valid
+        return 9
+    named_unique = QdbSqlAlter.parse(&d"ALTER TABLE posts ADD CONSTRAINT posts_slug_key UNIQUE (slug)")
+    named_valid = match named_unique
+        SqlAlterConstraintParsed(table, name, column, kind) => table.eq(&d"posts") != 0 && name.eq(&d"posts_slug_key") != 0 && column.eq(&d"slug") != 0 && kind.eq(&d"unique") != 0
+        _ => false
+    if !named_valid
+        return 11
+    named_primary = QdbSqlAlter.parse(&d"ALTER TABLE posts ADD CONSTRAINT posts_external_id_pk PRIMARY KEY (external_id)")
+    primary_named_valid = match named_primary
+        SqlAlterConstraintParsed(table, name, column, kind) => table.eq(&d"posts") != 0 && name.eq(&d"posts_external_id_pk") != 0 && column.eq(&d"external_id") != 0 && kind.eq(&d"primary key") != 0
+        _ => false
+    if !primary_named_valid
+        return 13
+    composite_primary = QdbSqlAlter.parse(&d"ALTER TABLE posts ADD CONSTRAINT posts_pair_pk PRIMARY KEY (tenant_id, external_id)")
+    composite_valid = match composite_primary
+        SqlAlterConstraintParsed(table, name, columns, kind) => table.eq(&d"posts") != 0 && name.eq(&d"posts_pair_pk") != 0 && columns.eq(&d"tenant_id,external_id") != 0 && kind.eq(&d"primary key") != 0
+        _ => false
+    if !composite_valid
+        return 19
+    dropped = QdbSqlAlter.parse(&d"ALTER TABLE Posts DROP CONSTRAINT IF EXISTS POSTS_Slug_Key;")
+    dropped_valid = match dropped
+        SqlAlterDropConstraintParsed(table, name, if_exists) => table.eq(&d"posts") != 0 && name.eq(&d"posts_slug_key") != 0 && if_exists
+        _ => false
+    if !dropped_valid
+        return 14
+    foreign_key = QdbSqlAlter.parse(&d"ALTER TABLE orders ADD CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id)")
+    foreign_key_valid = match foreign_key
+        SqlAlterForeignKeyParsed(table, name, column, target_table, target_column, on_delete, on_update) => table.eq(&d"orders") != 0 && name.eq(&d"orders_customer_fk") != 0 && column.eq(&d"customer_id") != 0 && target_table.eq(&d"customers") != 0 && target_column.eq(&d"id") != 0 && !on_delete && !on_update
+        _ => false
+    if !foreign_key_valid
+        return 16
+    composite_fk = QdbSqlAlter.parse(&d"ALTER TABLE orders ADD CONSTRAINT orders_pair_fk FOREIGN KEY (tenant_id, account_id) REFERENCES accounts(tenant_id, account_id)")
+    composite_valid = match composite_fk
+        SqlAlterForeignKeyParsed(table, name, columns, parent, parent_columns, on_delete, on_update) => table.eq(&d"orders") != 0 && name.eq(&d"orders_pair_fk") != 0 && columns.eq(&d"tenant_id,account_id") != 0 && parent.eq(&d"accounts") != 0 && parent_columns.eq(&d"tenant_id,account_id") != 0 && !on_delete && !on_update
+        _ => false
+    if !composite_valid
+        return 20
+    composite_cascade = QdbSqlAlter.parse(&d"ALTER TABLE orders ADD CONSTRAINT orders_pair_fk FOREIGN KEY (tenant_id, account_id) REFERENCES accounts(tenant_id, account_id) ON DELETE CASCADE")
+    composite_cascade_valid = match composite_cascade
+        SqlAlterForeignKeyParsed(_, _, columns, _, parent_columns, on_delete, on_update) => columns.eq(&d"tenant_id,account_id") != 0 && parent_columns.eq(&d"tenant_id,account_id") != 0 && on_delete && !on_update
+        _ => false
+    if !composite_cascade_valid
+        return 21
+    composite_foreign_key = QdbSqlAlter.parse(&d"ALTER TABLE orders ADD CONSTRAINT orders_pair_fk FOREIGN KEY (tenant_id, account_id) REFERENCES accounts(tenant_id, account_id)")
+    composite_foreign_key_valid = match composite_foreign_key
+        SqlAlterForeignKeyParsed(table, name, columns, parent_table, parent_columns, on_delete, on_update) => table.eq(&d"orders") != 0 && name.eq(&d"orders_pair_fk") != 0 && columns.eq(&d"tenant_id,account_id") != 0 && parent_table.eq(&d"accounts") != 0 && parent_columns.eq(&d"tenant_id,account_id") != 0 && !on_delete && !on_update
+        _ => false
+    if !composite_foreign_key_valid
+        return 20
+    foreign_key_cascade = QdbSqlAlter.parse(&d"ALTER TABLE orders ADD CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE ON UPDATE CASCADE")
+    foreign_key_clause_rejected = match foreign_key_cascade
+        SqlAlterForeignKeyParsed(_, _, _, _, _, on_delete, on_update) => on_delete && on_update
+        _ => false
+    if !foreign_key_clause_rejected
+        return 17
+    foreign_key_delete_only = match QdbSqlAlter.parse(&d"ALTER TABLE orders ADD CONSTRAINT orders_delete_fk FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE")
+        SqlAlterForeignKeyParsed(_, _, _, _, _, on_delete, on_update) => on_delete && !on_update
+        _ => false
+    if !foreign_key_delete_only
+        return 18
+    bad_drop = QdbSqlAlter.parse(&d"ALTER TABLE posts DROP CONSTRAINT slug_key CASCADE")
+    bad_drop_valid = match bad_drop
+        SqlAlterError(err) => err.message.eq(&d"unsupported ALTER TABLE DROP CONSTRAINT clause") != 0
+        _ => false
+    if !bad_drop_valid
+        return 15
+    primary_result = QdbSqlAlter.parse(&d"ALTER TABLE posts ADD COLUMN external_id bigint PRIMARY KEY")
+    primary_valid = match primary_result
+        SqlAlterParsed(_, column, option, _) => column.name.eq(&d"external_id") != 0 && option.primary_key && option.unique && option.not_null
+        _ => false
+    if !primary_valid
+        return 10
+    unsupported = QdbSqlAlter.parse(&d"ALTER TABLE posts DROP COLUMN score")
+    match unsupported
+        SqlAlterError(_) => 0
+        _ => 11

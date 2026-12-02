@@ -1,0 +1,415 @@
+import "qdb_column_definition.sal"
+import "qdb_schema_option.sal"
+import "qdb_sql_insert.sal"
+import "qdb_storage_create.sal"
+import "qdb_storage_table.sal"
+import "qdb_storage_writer.sal"
+import "qdb_types.sal"
+import "io/fs.sal"
+
+struct QdbSchemaCatalog
+    marker: Int
+
+enum SchemaCatalogResult
+    SchemaCatalogOk(List[QdbSchemaOption])
+    SchemaCatalogError(Error)
+
+enum SchemaMetadataResult
+    SchemaMetadataOk(String, String, String, String, Bool, Bool)
+    SchemaMetadataError
+
+static QdbSchemaCatalog.load(data_dir: &String, table_name: &String, table: &Table) -> SchemaCatalogResult ! io, alloc
+    options = List.new[QdbSchemaOption]()
+    column_index = 0
+    while column_index < table.meta.columns.len()
+        column = table.meta.columns.get(column_index)
+        options.push(QdbSchemaOption(column.name.clone(), column.tag, false, false, false, d"", d"", d"", d"", d"", false, false))
+        column_index = column_index + 1
+    catalog_path = data_dir + "/db/" + SCHEMA_CATALOG_TABLE
+    if Path.new(catalog_path).is_dir() == 0
+        return SchemaCatalogOk(options)
+    match open_table(data_dir, &SCHEMA_CATALOG_TABLE)
+        TableError(err) => SchemaCatalogError(err)
+        TableOk(catalog) =>
+            if catalog.meta.columns.len() != 7
+                return SchemaCatalogError(error_new(d"native schema catalog has an unsupported layout"))
+            table_name_index = QdbSchemaCatalog.column_index(&catalog, &d"table_name")
+            column_name_index = QdbSchemaCatalog.column_index(&catalog, &d"column_name")
+            expression_index = QdbSchemaCatalog.column_index(&catalog, &d"default_expr")
+            not_null_index = QdbSchemaCatalog.column_index(&catalog, &d"not_null")
+            primary_key_index = QdbSchemaCatalog.column_index(&catalog, &d"primary_key")
+            unique_index = QdbSchemaCatalog.column_index(&catalog, &d"unique")
+            reference_index = QdbSchemaCatalog.column_index(&catalog, &d"reference")
+            if table_name_index < 0 || column_name_index < 0 || expression_index < 0 || not_null_index < 0 || primary_key_index < 0 || unique_index < 0 || reference_index < 0
+                return SchemaCatalogError(error_new(d"native schema catalog has an unsupported layout"))
+            row_index = 0
+            while row_index < catalog.row_count
+                stored_table = catalog.columns.get(table_name_index).get(row_index)
+                table_matches = match stored_table
+                    Text(value) => value.eq(table_name) != 0
+                    _ => false
+                if table_matches
+                    stored_column = catalog.columns.get(column_name_index).get(row_index)
+                    column_index = QdbSchemaCatalog.find_option(&options, &stored_column)
+                    if column_index < 0
+                        return SchemaCatalogError(error_new(d"native schema catalog references a missing column"))
+                    expression = catalog.columns.get(expression_index).get(row_index)
+                    not_null = catalog.columns.get(not_null_index).get(row_index)
+                    primary_key = catalog.columns.get(primary_key_index).get(row_index)
+                    unique = catalog.columns.get(unique_index).get(row_index)
+                    reference = catalog.columns.get(reference_index).get(row_index)
+                    if !QdbSchemaCatalog.catalog_text(&stored_column) || !QdbSchemaCatalog.catalog_text(&expression) || !QdbSchemaCatalog.catalog_text(&reference)
+                        return SchemaCatalogError(error_new(d"native schema catalog has invalid text data"))
+                    if !QdbSchemaCatalog.catalog_bool(&not_null) || !QdbSchemaCatalog.catalog_bool(&primary_key) || !QdbSchemaCatalog.catalog_bool(&unique)
+                        return SchemaCatalogError(error_new(d"native schema catalog has invalid constraint data"))
+                    match expression
+                        Text(encoded) =>
+                            option = options.get(column_index).clone()
+                            option.not_null = QdbSchemaCatalog.bool_value(&not_null) || QdbSchemaCatalog.bool_value(&primary_key)
+                            option.primary_key = QdbSchemaCatalog.bool_value(&primary_key)
+                            option.unique = QdbSchemaCatalog.bool_value(&unique) || QdbSchemaCatalog.bool_value(&primary_key)
+                            option.reference = match reference
+                                Text(value) => value.clone()
+                                _ => d""
+                            if encoded.slice(0, 10).eq(&d"@QDBMETA1|") != 0
+                                option.default_expr = encoded.slice(10, encoded.len())
+                            elsif encoded.slice(0, 10).eq(&d"@QDBMETA2|") != 0
+                                metadata_valid = match QdbSchemaCatalog.decode_meta2(&encoded)
+                                    SchemaMetadataError => false
+                                    SchemaMetadataOk(default_expr, primary_name, unique_name, reference_name, on_delete, on_update) =>
+                                        option.default_expr = default_expr
+                                        option.primary_key_name = primary_name
+                                        option.unique_name = unique_name
+                                        option.reference_name = reference_name
+                                        option.on_delete_cascade = on_delete
+                                        option.on_update_cascade = on_update
+                                        true
+                                if !metadata_valid
+                                    return SchemaCatalogError(error_new(d"native schema metadata is invalid"))
+                            else
+                                return SchemaCatalogError(error_new(d"native schema catalog has an invalid default expression"))
+                            options.set(column_index, option)
+                        _ => ()
+                row_index = row_index + 1
+            option_index = 0
+            while option_index < options.len()
+                option = options.get(option_index).clone()
+                if option.primary_key && option.primary_key_name.len() == 0
+                    option.primary_key_name = table_name + "_pkey"
+                elsif option.unique && !option.primary_key && option.unique_name.len() == 0
+                    option.unique_name = table_name + "_" + option.name + "_key"
+                options.set(option_index, option)
+                option_index = option_index + 1
+            SchemaCatalogOk(options)
+
+static QdbSchemaCatalog.persist(data_dir: &String, table_name: &String, options: &List[QdbSchemaOption]) -> Error ! io, alloc
+    has_options = false
+    index = 0
+    while index < options.len()
+        option = options.get(index)
+        if option.not_null || option.primary_key || option.unique || option.default_expr.len() > 0 || option.primary_key_name.len() > 0 || option.unique_name.len() > 0 || option.reference_name.len() > 0 || option.reference.len() > 0 || option.on_delete_cascade || option.on_update_cascade
+            has_options = true
+        index = index + 1
+    if !has_options
+        return error_new(d"")
+    catalog_path = data_dir + "/db/" + SCHEMA_CATALOG_TABLE
+    if Path.new(catalog_path).is_dir() == 0
+        catalog_columns = QdbSchemaCatalog.catalog_columns()
+        create_result = QdbStorageCreate.create(data_dir, &SCHEMA_CATALOG_TABLE, &catalog_columns)
+        create_error = match create_result
+            ErrorResultErr(err) => err
+            ErrorResultOk(_) => error_new(d"")
+        if create_error.message.len() > 0
+            return create_error
+    index = 0
+    while index < options.len()
+        option = options.get(index)
+        if option.not_null || option.primary_key || option.unique || option.default_expr.len() > 0 || option.primary_key_name.len() > 0 || option.unique_name.len() > 0 || option.reference_name.len() > 0 || option.reference.len() > 0 || option.on_delete_cascade || option.on_update_cascade
+            expression = QdbSchemaCatalog.encode_metadata(option)
+            values = List.new[Scalar]()
+            values.push(Text(table_name.clone()))
+            values.push(Text(option.name.clone()))
+            values.push(Text(expression))
+            values.push(Boolean(option.not_null || option.primary_key))
+            values.push(Boolean(option.primary_key))
+            values.push(Boolean(option.unique || option.primary_key))
+            values.push(Text(option.reference.clone()))
+            append_result = QdbStorageWriter.append_row(data_dir, &SCHEMA_CATALOG_TABLE, &values)
+            append_error = match append_result
+                WriterError(err) => err
+                WriterOk(_) => error_new(d"")
+            if append_error.message.len() > 0
+                return append_error
+        index = index + 1
+    error_new(d"")
+
+static QdbSchemaCatalog.validate(table_name: &String, table: &Table, options: &List[QdbSchemaOption], rows: &List[List[Scalar]]) -> Error ! alloc
+    column_index = 0
+    while column_index < options.len()
+        option = options.get(column_index).clone()
+        column = table.meta.columns.get(column_index)
+        if option.not_null || option.primary_key
+            row_index = 0
+            while row_index < rows.len()
+                value = rows.get(row_index).get(column_index)
+                if scalar_is_null(&value)
+                    return error_new("null value in column \"" + column.name + "\" of relation \"" + table_name + "\" violates not-null constraint")
+                row_index = row_index + 1
+        primary_members = 0
+        if option.primary_key
+            scan = 0
+            while scan < options.len()
+                if options.get(scan).primary_key && options.get(scan).primary_key_name.eq(&option.primary_key_name) != 0
+                    primary_members = primary_members + 1
+                scan = scan + 1
+        if (option.unique && !option.primary_key) || (option.primary_key && primary_members == 1)
+            row_index = 0
+            while row_index < rows.len()
+                value = rows.get(row_index).get(column_index)
+                if !scalar_is_null(&value)
+                    prior = 0
+                    constraint_name = d""
+                    while prior < row_index
+                        prior_value = rows.get(prior).get(column_index)
+                        if !scalar_is_null(&prior_value) && QdbSchemaCatalog.same_value(&value, &prior_value) != 0
+                            if option.primary_key
+                                constraint_name = option.primary_key_name.clone()
+                                if constraint_name.len() == 0
+                                    constraint_name = table_name + "_pkey"
+                            else
+                                constraint_name = option.unique_name.clone()
+                                if constraint_name.len() == 0
+                                    constraint_name = table_name + "_" + option.name + "_key"
+                            return error_new("duplicate key value violates unique constraint \"" + constraint_name + "\"")
+                        prior = prior + 1
+                row_index = row_index + 1
+        column_index = column_index + 1
+    group_index = 0
+    while group_index < options.len()
+        group_option = options.get(group_index)
+        if group_option.primary_key
+            members = List.new[Int]()
+            scan = 0
+            while scan < options.len()
+                if options.get(scan).primary_key && options.get(scan).primary_key_name.eq(&group_option.primary_key_name) != 0
+                    members.push(scan)
+                scan = scan + 1
+            if members.len() > 1
+                duplicate_group = false
+                earlier = 0
+                while earlier < group_index
+                    if options.get(earlier).primary_key && options.get(earlier).primary_key_name.eq(&group_option.primary_key_name) != 0
+                        duplicate_group = true
+                    earlier = earlier + 1
+                if !duplicate_group
+                    row_index = 0
+                    while row_index < rows.len()
+                        prior = 0
+                        while prior < row_index
+                            equal_tuple = true
+                            member = 0
+                            while member < members.len() && equal_tuple
+                                index = *members.get(member)
+                                left = rows.get(row_index).get(index)
+                                right = rows.get(prior).get(index)
+                                if QdbSchemaCatalog.same_value(&left, &right) == 0
+                                    equal_tuple = false
+                                member = member + 1
+                            if equal_tuple
+                                constraint_name = if group_option.primary_key_name.len() == 0
+                                    table_name + "_pkey"
+                                else
+                                    group_option.primary_key_name.clone()
+                                return error_new("duplicate key value violates unique constraint \"" + constraint_name + "\"")
+                            prior = prior + 1
+                        row_index = row_index + 1
+        group_index = group_index + 1
+    error_new(d"")
+
+static QdbSchemaCatalog.apply_defaults(options: &List[QdbSchemaOption], values: &mut List[Scalar], assigned: &mut List[Bool]) -> Error ! io, alloc
+    index = 0
+    while index < options.len()
+        option = options.get(index)
+        if !*assigned.get(index) && option.default_expr.len() > 0 && option.default_expr.eq(&d"now()") == 0 && option.default_expr.eq(&d"current_timestamp") == 0
+            statement = "INSERT INTO defaults_probe VALUES (" + option.default_expr + ")"
+            parsed_default = QdbSqlInsert.parse(&statement)
+            default_error = match parsed_default
+                SqlInsertError(err) => err
+                SqlInsertNotInsert => error_new(d"invalid stored schema default")
+                SqlInsertParsed(_, _, default_values, _) =>
+                    if default_values.len() != 1
+                        error_new(d"invalid stored schema default")
+                    else
+                        values.set(index, default_values.get(0).clone())
+                        assigned.set(index, true)
+                        error_new(d"")
+                SqlInsertParsedMany(_, _, _, _) => error_new(d"invalid stored schema default")
+            if default_error.message.len() > 0
+                return default_error
+        index = index + 1
+    error_new(d"")
+
+static QdbSchemaCatalog.remove_table(data_dir: &String, table_name: &String) -> Error ! io, alloc
+    catalog_path = data_dir + "/db/" + SCHEMA_CATALOG_TABLE
+    if Path.new(catalog_path).is_dir() == 0
+        return error_new(d"")
+    match open_table(data_dir, &SCHEMA_CATALOG_TABLE)
+        TableError(err) => err
+        TableOk(catalog) =>
+            table_name_index = QdbSchemaCatalog.column_index(&catalog, &d"table_name")
+            if table_name_index < 0
+                return error_new(d"native schema catalog has an unsupported layout")
+            rows = List.new[List[Scalar]]()
+            removed = false
+            row_index = 0
+            while row_index < catalog.row_count
+                value = catalog.columns.get(table_name_index).get(row_index)
+                matches = match value
+                    Text(name) => name.eq(table_name) != 0
+                    _ => false
+                if matches
+                    removed = true
+                else
+                    row = List.new[Scalar]()
+                    column_index = 0
+                    while column_index < catalog.meta.columns.len()
+                        row.push(catalog.columns.get(column_index).get(row_index).clone())
+                        column_index = column_index + 1
+                    rows.push(row)
+                row_index = row_index + 1
+            if removed
+                match QdbStorageWriter.replace_rows(data_dir, &SCHEMA_CATALOG_TABLE, &rows)
+                    WriterError(err) => err
+                    WriterOk(_) => error_new(d"")
+            else
+                error_new(d"")
+
+static QdbSchemaCatalog.column_index(table: &Table, name: &String) -> Int
+    index = 0
+    while index < table.meta.columns.len()
+        if table.meta.columns.get(index).name.eq(name) != 0
+            return index
+        index = index + 1
+    -1
+
+static QdbSchemaCatalog.find_option(options: &List[QdbSchemaOption], name: &Scalar) -> Int
+    result = -1
+    match name
+        Text(value) =>
+            index = 0
+            while index < options.len() && result < 0
+                if options.get(index).name.eq(&value) != 0
+                    result = index
+                index = index + 1
+        _ => ()
+    result
+
+static QdbSchemaCatalog.catalog_columns() -> List[QdbColumnDefinition] ! alloc
+    columns = List.new[QdbColumnDefinition]()
+    columns.push(QdbColumnDefinition(d"table_name", TAG_STRING))
+    columns.push(QdbColumnDefinition(d"column_name", TAG_STRING))
+    columns.push(QdbColumnDefinition(d"default_expr", TAG_STRING))
+    columns.push(QdbColumnDefinition(d"not_null", TAG_BOOLEAN))
+    columns.push(QdbColumnDefinition(d"primary_key", TAG_BOOLEAN))
+    columns.push(QdbColumnDefinition(d"unique", TAG_BOOLEAN))
+    columns.push(QdbColumnDefinition(d"reference", TAG_STRING))
+    columns
+
+static QdbSchemaCatalog.catalog_text(value: &Scalar) -> Bool
+    match value
+        Text(_) => true
+        _ => false
+
+static QdbSchemaCatalog.catalog_bool(value: &Scalar) -> Bool
+    match value
+        Boolean(_) => true
+        _ => false
+
+static QdbSchemaCatalog.bool_value(value: &Scalar) -> Bool
+    match value
+        Boolean(flag) => *flag
+        _ => false
+
+static QdbSchemaCatalog.encode_meta2(option: &QdbSchemaOption) -> String ! alloc
+    encoded = d"@QDBMETA2|"
+    fields = List.new[String]()
+    fields.push(option.default_expr.clone())
+    fields.push(option.primary_key_name.clone())
+    fields.push(option.unique_name.clone())
+    fields.push(option.reference_name.clone())
+    delete_flag = d"0"
+    update_flag = d"0"
+    if option.on_delete_cascade
+        delete_flag = d"1"
+    if option.on_update_cascade
+        update_flag = d"1"
+    fields.push(delete_flag)
+    fields.push(update_flag)
+    index = 0
+    while index < fields.len()
+        field = fields.get(index)
+        encoded = encoded + field.len().to_str() + ":" + field
+        index = index + 1
+    encoded
+
+static QdbSchemaCatalog.encode_metadata(option: &QdbSchemaOption) -> String ! alloc
+    if option.primary_key_name.len() == 0 && option.unique_name.len() == 0 && option.reference_name.len() == 0 && option.reference.len() == 0 && !option.primary_key
+        "@QDBMETA1|" + option.default_expr
+    else
+        QdbSchemaCatalog.encode_meta2(option)
+
+static QdbSchemaCatalog.decode_meta2(encoded: &String) -> SchemaMetadataResult ! alloc
+    if encoded.slice(0, 10).eq(&d"@QDBMETA2|") == 0
+        return SchemaMetadataError
+    fields = List.new[String]()
+    cursor = 10
+    valid = true
+    while cursor < encoded.len() && fields.len() < 6 && valid
+        tail = encoded.slice(cursor, encoded.len())
+        colon = tail.index_of(&d":")
+        if colon <= 0
+            valid = false
+        else
+            length_text = tail.slice(0, colon)
+            length = 0
+            index = 0
+            while index < length_text.len() && valid
+                digit = length_text.char(index) - 48
+                if digit < 0 || digit > 9 || length > 214748364 || (length == 214748364 && digit > 7)
+                    valid = false
+                else
+                    length = length * 10 + digit
+                index = index + 1
+            start = cursor + colon + 1
+            finish = start + length
+            if finish > encoded.len()
+                valid = false
+            else
+                fields.push(encoded.slice(start, finish))
+                cursor = finish
+    if !valid || cursor != encoded.len() || (fields.len() != 4 && fields.len() != 6)
+        return SchemaMetadataError
+    if fields.len() == 4
+        SchemaMetadataOk(fields.get(0).clone(), fields.get(1).clone(), fields.get(2).clone(), fields.get(3).clone(), false, false)
+    elsif fields.len() == 6
+        if (fields.get(4).eq(&d"0") == 0 && fields.get(4).eq(&d"1") == 0) || (fields.get(5).eq(&d"0") == 0 && fields.get(5).eq(&d"1") == 0)
+            return SchemaMetadataError
+        on_delete = false
+        on_update = false
+        if fields.get(4).eq(&d"1") != 0
+            on_delete = true
+        if fields.get(5).eq(&d"1") != 0
+            on_update = true
+        SchemaMetadataOk(fields.get(0).clone(), fields.get(1).clone(), fields.get(2).clone(), fields.get(3).clone(), on_delete, on_update)
+    else
+        SchemaMetadataError
+
+static QdbSchemaCatalog.same_value(left: &Scalar, right: &Scalar) -> Int ! alloc
+    if scalar_is_null(left) || scalar_is_null(right)
+        0
+    else
+        left_text = scalar_to_string(left)
+        right_text = scalar_to_string(right)
+        left_text.eq(&right_text)
+
+SCHEMA_CATALOG_TABLE = "_qdb_rust_defaults"

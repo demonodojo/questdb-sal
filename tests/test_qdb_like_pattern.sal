@@ -1,0 +1,31 @@
+import "../src/qdb_like_pattern.sal"
+import "io/io.sal"
+
+fn matches(pattern: &String, text: &String, insensitive: Bool) -> Bool ! alloc
+    match QdbLikePattern.compile(pattern, insensitive)
+        QdbLikeCompileError(_) => false
+        QdbLikeCompiled(compiled) =>
+            match compiled.matches(text)
+                QdbLikeMatched(value) => value
+                QdbLikeMatchError(_) => false
+
+fn main() -> Int ! io, alloc
+    if !matches(&d"al%", &d"alice", false)
+        return 1
+    if !matches(&d"a___e", &d"alice", false)
+        return 2
+    if !matches(&d"_", &d"β", false)
+        return 3
+    if !matches(&d"a\\%", &d"a%", false)
+        return 4
+    if matches(&d"a\\%", &d"abc", false)
+        return 5
+    if !matches(&d"AL%", &d"alice", true)
+        return 6
+    if !matches(&d"ΟΣ", &d"οσ", true)
+        return 7
+    if !matches(&d"İ", &d"İ", true)
+        return 8
+    match QdbLikePattern.compile(&d"bad\\", false)
+        QdbLikeCompileError(_) => 0
+        _ => 9

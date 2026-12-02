@@ -1,0 +1,510 @@
+import "qdb_column_definition.sal"
+import "qdb_storage_create.sal"
+import "qdb_schema_option.sal"
+import "qdb_sql_insert.sal"
+import "qdb_types.sal"
+
+struct QdbSqlCreate
+    marker: Int
+
+enum SqlCreateResult
+    SqlCreateNotCreate
+    SqlCreateError(Error)
+    SqlCreateParsed(String, List[QdbColumnDefinition], List[QdbSchemaOption])
+
+enum SqlCreateNameListResult
+    SqlCreateNameListParsed(String, Int)
+    SqlCreateNameListError
+
+static QdbSqlCreate.parse(sql: &String) -> SqlCreateResult ! alloc
+    position = QdbSqlCreate.skip_space(sql, 0)
+    if !QdbSqlCreate.keyword_at(sql, position, &d"create")
+        return SqlCreateNotCreate
+    position = QdbSqlCreate.skip_space(sql, position + 6)
+    if !QdbSqlCreate.keyword_at(sql, position, &d"table")
+        return SqlCreateError(error_new(d"unsupported CREATE statement"))
+    position = QdbSqlCreate.skip_space(sql, position + 5)
+    table = QdbSqlCreate.read_name(sql, position)
+    if table.used == 0
+        return SqlCreateError(error_new(d"CREATE TABLE requires a table name"))
+    if table.value.eq(&d"_qdb_rust_defaults") != 0
+        return SqlCreateError(error_new(d"table name is reserved for native schema defaults"))
+    position = QdbSqlCreate.skip_space(sql, position + table.used)
+    if position >= sql.len() || sql.char(position) != 40
+        return SqlCreateError(error_new(d"CREATE TABLE requires a column list"))
+    position = position + 1
+    columns = List.new[QdbColumnDefinition]()
+    schema_options = List.new[QdbSchemaOption]()
+    finished = false
+    valid = true
+    message = d"invalid CREATE TABLE column definition"
+    while position < sql.len() && !finished && valid
+        position = QdbSqlCreate.skip_space(sql, position)
+        if position < sql.len() && sql.char(position) == 41
+            finished = true
+            position = position + 1
+        else
+            is_table_constraint = QdbSqlCreate.keyword_at(sql, position, &d"constraint") || QdbSqlCreate.keyword_at(sql, position, &d"primary") || QdbSqlCreate.keyword_at(sql, position, &d"foreign") || QdbSqlCreate.keyword_at(sql, position, &d"unique") || QdbSqlCreate.keyword_at(sql, position, &d"check")
+            if is_table_constraint
+                item_end = QdbSqlCreate.skip_column_tail(sql, position)
+                item = QdbSqlCreate.trim_sql(&sql.slice(position, item_end))
+                constraint_error = QdbSqlCreate.apply_table_constraint(&item, &table.value, &columns, &mut schema_options)
+                if constraint_error.message.len() > 0
+                    valid = false
+                    message = constraint_error.message
+                position = item_end
+            else
+                name = QdbSqlCreate.read_name(sql, position)
+                if name.used == 0
+                    valid = false
+                else
+                    position = QdbSqlCreate.skip_space(sql, position + name.used)
+                    type = QdbSqlCreate.read_name(sql, position)
+                    if type.used == 0
+                        valid = false
+                    else
+                        type_tag = QdbSqlCreate.type_tag(&type.value)
+                        if type_tag == 0
+                            valid = false
+                            message = "unsupported native column type `" + type.value + "`"
+                        else
+                            tail_start = position + type.used
+                            tail_end = QdbSqlCreate.skip_column_tail(sql, tail_start)
+                            definition = QdbColumnDefinition(name.value, type_tag)
+                            option = QdbSchemaOption(name.value.clone(), type_tag, false, false, false, d"", d"", d"", d"", d"", false, false)
+                            tail = QdbSqlCreate.trim_sql(&sql.slice(tail_start, tail_end))
+                            lower_tail = QdbSqlCreate.lower_ascii_string(&tail)
+                            if lower_tail.index_of(&d"check") >= 0 || lower_tail.index_of(&d"foreign") >= 0 || lower_tail.index_of(&d"constraint") >= 0 || lower_tail.index_of(&d"collate") >= 0
+                                valid = false
+                                message = d"unsupported CREATE TABLE constraint"
+                            references_at = lower_tail.index_of(&d"references")
+                            if references_at >= 0
+                                target_start = QdbSqlCreate.skip_space(&tail, references_at + 10)
+                                target_table = QdbSqlCreate.read_name(&tail, target_start)
+                                if target_table.used == 0
+                                    valid = false
+                                    message = d"invalid foreign-key reference"
+                                else
+                                    target_position = QdbSqlCreate.skip_space(&tail, target_start + target_table.used)
+                                    if target_position >= tail.len() || tail.char(target_position) != 40
+                                        valid = false
+                                        message = d"FOREIGN KEY REFERENCES requires one target column"
+                                    else
+                                        target_column_start = QdbSqlCreate.skip_space(&tail, target_position + 1)
+                                        target_column = QdbSqlCreate.read_name(&tail, target_column_start)
+                                        target_close = QdbSqlCreate.skip_space(&tail, target_column_start + target_column.used)
+                                        if target_column.used == 0 || target_close >= tail.len() || tail.char(target_close) != 41
+                                            valid = false
+                                            message = d"only single-column FOREIGN KEY REFERENCES are supported"
+                                        else
+                                            suffix_start = QdbSqlCreate.skip_space(&tail, target_close + 1)
+                                            suffix = QdbSqlCreate.lower_ascii_string(&tail.slice(suffix_start, tail.len()))
+                                            suffix_supported = false
+                                            if suffix.len() == 0 || suffix.eq(&d"not null") != 0 || suffix.eq(&d"on delete cascade") != 0 || suffix.eq(&d"on update cascade") != 0 || suffix.eq(&d"on delete cascade on update cascade") != 0 || suffix.eq(&d"on update cascade on delete cascade") != 0
+                                                suffix_supported = true
+                                            if !suffix_supported
+                                                valid = false
+                                                message = d"unsupported inline FOREIGN KEY clause"
+                                            else
+                                                option.reference = target_table.value + "." + target_column.value
+                                                option.reference_name = table.value + "_" + name.value + "_fkey"
+                                                option.on_delete_cascade = false
+                                                option.on_update_cascade = false
+                                                if suffix.eq(&d"on delete cascade") != 0 || suffix.eq(&d"on delete cascade on update cascade") != 0 || suffix.eq(&d"on update cascade on delete cascade") != 0
+                                                    option.on_delete_cascade = true
+                                                if suffix.eq(&d"on update cascade") != 0 || suffix.eq(&d"on delete cascade on update cascade") != 0 || suffix.eq(&d"on update cascade on delete cascade") != 0
+                                                    option.on_update_cascade = true
+                            if lower_tail.index_of(&d"not null") >= 0
+                                option.not_null = true
+                            if lower_tail.index_of(d"primary key") >= 0
+                                option.not_null = true
+                                option.primary_key = true
+                                option.unique = true
+                            if lower_tail.index_of(d"unique") >= 0
+                                option.unique = true
+                            default_at = lower_tail.index_of(d"default")
+                            if default_at >= 0
+                                default_start = QdbSqlCreate.skip_space(&tail, default_at + 7)
+                                default_end = tail.len()
+                                not_null_at = QdbSqlCreate.index_after(&lower_tail, &d"not null", default_start)
+                                primary_at = QdbSqlCreate.index_after(&lower_tail, &d"primary key", default_start)
+                                unique_at = QdbSqlCreate.index_after(&lower_tail, &d"unique", default_start)
+                                references_end = QdbSqlCreate.index_after(&lower_tail, &d"references", default_start)
+                                if not_null_at >= 0 && not_null_at < default_end
+                                    default_end = not_null_at
+                                if primary_at >= 0 && primary_at < default_end
+                                    default_end = primary_at
+                                if unique_at >= 0 && unique_at < default_end
+                                    default_end = unique_at
+                                if references_end >= 0 && references_end < default_end
+                                    default_end = references_end
+                                option.default_expr = QdbSqlCreate.trim_sql(&tail.slice(default_start, default_end))
+                                if option.default_expr.len() == 0
+                                    valid = false
+                                elsif option.default_expr.eq(&d"now()") != 0 || option.default_expr.eq(&d"current_timestamp") != 0
+                                    if type_tag != TAG_TIMESTAMP
+                                        valid = false
+                                        message = d"timestamp defaults require a timestamp column"
+                                else
+                                    parsed_default = QdbSqlInsert.parse(&("INSERT INTO defaults_probe VALUES (" + option.default_expr + ")"))
+                                    default_valid = match parsed_default
+                                        SqlInsertParsed(_, _, values, _) => values.len() == 1
+                                        _ => false
+                                    if !default_valid
+                                        valid = false
+                                        message = d"DEFAULT requires a supported literal expression"
+                            columns.push(definition)
+                            schema_options.push(option)
+                            position = tail_end
+            if valid
+                if position >= sql.len()
+                    valid = false
+                elsif sql.char(position) == 44
+                    position = position + 1
+                    next_position = QdbSqlCreate.skip_space(sql, position)
+                    if next_position >= sql.len() || sql.char(next_position) == 41
+                        valid = false
+                    else
+                        position = next_position
+                elsif sql.char(position) == 41
+                    finished = true
+                    position = position + 1
+                else
+                    valid = false
+    if !valid || !finished
+        SqlCreateError(error_new(message))
+    else
+        position = QdbSqlCreate.skip_space(sql, position)
+        if position < sql.len() && sql.char(position) == 59
+            position = QdbSqlCreate.skip_space(sql, position + 1)
+        if position != sql.len()
+            SqlCreateError(error_new(d"unsupported CREATE TABLE clause"))
+        elsif !QdbStorageCreate.valid_columns(&columns)
+            SqlCreateError(error_new(d"invalid or duplicate column definition"))
+        else
+            SqlCreateParsed(table.value, columns, schema_options)
+
+static QdbSqlCreate.apply_table_constraint(clause: &String, table_name: &String, columns: &List[QdbColumnDefinition], options: &mut List[QdbSchemaOption]) -> Error ! alloc
+    position = QdbSqlCreate.skip_space(clause, 0)
+    constraint_name = d""
+    if QdbSqlCreate.keyword_at(clause, position, &d"constraint")
+        name_start = QdbSqlCreate.skip_space(clause, position + 10)
+        name = QdbSqlCreate.read_name(clause, name_start)
+        if name.used == 0
+            return error_new(d"CONSTRAINT requires a name")
+        constraint_name = name.value
+        position = QdbSqlCreate.skip_space(clause, name_start + name.used)
+    kind = QdbSqlCreate.read_name(clause, position)
+    if kind.used == 0
+        return error_new(d"unsupported CREATE TABLE constraint")
+    position = QdbSqlCreate.skip_space(clause, position + kind.used)
+    if kind.value.eq(&d"primary") != 0
+        key = QdbSqlCreate.read_name(clause, position)
+        if key.value.eq(&d"key") == 0
+            return error_new(d"PRIMARY constraint requires KEY")
+        position = QdbSqlCreate.skip_space(clause, position + key.used)
+        names_result = QdbSqlCreate.read_name_list(clause, position)
+        names = match names_result.clone()
+            SqlCreateNameListParsed(value, _) => value
+            SqlCreateNameListError => d""
+        if names.len() == 0
+            return error_new(d"PRIMARY KEY requires a column list")
+        after_names = match names_result
+            SqlCreateNameListParsed(_, end) => end
+            SqlCreateNameListError => clause.len()
+        if QdbSqlCreate.trim_sql(&clause.slice(after_names, clause.len())).len() > 0
+            return error_new(d"unsupported PRIMARY KEY clause")
+        if constraint_name.len() == 0
+            constraint_name = table_name + "_pkey"
+        member = 0
+        name_count = QdbSqlCreate.csv_count(&names)
+        while member < name_count
+            name = QdbSqlCreate.csv_item(&names, member)
+            index = QdbSqlCreate.find_column(columns, &name)
+            if index < 0
+                return error_new("PRIMARY KEY column `" + name + "` does not exist")
+            option = options.get(index).clone()
+            if option.primary_key
+                return error_new(d"table has more than one PRIMARY KEY constraint")
+            option.primary_key = true
+            option.unique = true
+            option.not_null = true
+            option.primary_key_name = constraint_name.clone()
+            options.set(index, option)
+            member = member + 1
+        return error_new(d"")
+    elsif kind.value.eq(&d"foreign") != 0
+        key = QdbSqlCreate.read_name(clause, position)
+        if key.value.eq(&d"key") == 0
+            return error_new(d"FOREIGN constraint requires KEY")
+        position = QdbSqlCreate.skip_space(clause, position + key.used)
+        child_result = QdbSqlCreate.read_name_list(clause, position)
+        child_names = match child_result.clone()
+            SqlCreateNameListParsed(value, _) => value
+            SqlCreateNameListError => d""
+        if child_names.len() == 0
+            return error_new(d"FOREIGN KEY requires a column list")
+        position = match child_result
+            SqlCreateNameListParsed(_, end) => end
+            SqlCreateNameListError => clause.len()
+        position = QdbSqlCreate.skip_space(clause, position)
+        if !QdbSqlCreate.keyword_at(clause, position, &d"references")
+            return error_new(d"FOREIGN KEY requires REFERENCES")
+        target_start = QdbSqlCreate.skip_space(clause, position + 10)
+        parent = QdbSqlCreate.read_name(clause, target_start)
+        if parent.used == 0
+            return error_new(d"invalid foreign-key reference")
+        target_names_start = QdbSqlCreate.skip_space(clause, target_start + parent.used)
+        target_result = QdbSqlCreate.read_name_list(clause, target_names_start)
+        target_names = match target_result.clone()
+            SqlCreateNameListParsed(value, _) => value
+            SqlCreateNameListError => d""
+        if target_names.len() == 0
+            return error_new(d"REFERENCES requires a target column list")
+        suffix_start = match target_result
+            SqlCreateNameListParsed(_, end) => end
+            SqlCreateNameListError => clause.len()
+        suffix = QdbSqlCreate.lower_ascii_string(&QdbSqlCreate.trim_sql(&clause.slice(suffix_start, clause.len())))
+        on_delete = false
+        on_update = false
+        if suffix.len() == 0
+            ()
+        elsif suffix.eq(&d"on delete cascade") != 0
+            on_delete = true
+        elsif suffix.eq(&d"on update cascade") != 0
+            on_update = true
+        elsif suffix.eq(&d"on delete cascade on update cascade") != 0 || suffix.eq(&d"on update cascade on delete cascade") != 0
+            on_delete = true
+            on_update = true
+        else
+            return error_new(d"unsupported table-level FOREIGN KEY clause")
+        child_count = QdbSqlCreate.csv_count(&child_names)
+        target_count = QdbSqlCreate.csv_count(&target_names)
+        if child_count != target_count
+            return error_new(d"foreign-key column count does not match referenced column count")
+        if constraint_name.len() == 0
+            child_name_suffix = d""
+            member = 0
+            while member < child_count
+                if member > 0
+                    child_name_suffix = child_name_suffix + "_"
+                child_name_suffix = child_name_suffix + QdbSqlCreate.csv_item(&child_names, member)
+                member = member + 1
+            constraint_name = table_name + "_" + child_name_suffix + "_fkey"
+        member = 0
+        while member < child_count
+            child_name = QdbSqlCreate.csv_item(&child_names, member)
+            target_name = QdbSqlCreate.csv_item(&target_names, member)
+            index = QdbSqlCreate.find_column(columns, &child_name)
+            if index < 0
+                return error_new("FOREIGN KEY column `" + child_name + "` does not exist")
+            option = options.get(index).clone()
+            if option.reference_name.len() > 0
+                return error_new("column `" + child_name + "` already has a FOREIGN KEY constraint")
+            option.reference = parent.value + "." + target_name
+            option.reference_name = constraint_name.clone()
+            option.on_delete_cascade = on_delete
+            option.on_update_cascade = on_update
+            options.set(index, option)
+            member = member + 1
+        error_new(d"")
+    elsif kind.value.eq(&d"unique") != 0
+        error_new(d"table-level UNIQUE constraints are not supported yet")
+    else
+        error_new(d"unsupported CREATE TABLE constraint")
+
+static QdbSqlCreate.read_name_list(sql: &String, position: Int) -> SqlCreateNameListResult ! alloc
+    if position >= sql.len() || sql.char(position) != 40
+        return SqlCreateNameListError
+    index = QdbSqlCreate.skip_space(sql, position + 1)
+    names = List.new[String]()
+    encoded = d""
+    finished = false
+    valid = true
+    while index < sql.len() && !finished && valid
+        name = QdbSqlCreate.read_name(sql, index)
+        if name.used == 0
+            valid = false
+        else
+            duplicate = false
+            prior = 0
+            while prior < names.len()
+                if names.get(prior).eq(&name.value) != 0
+                    duplicate = true
+                prior = prior + 1
+            if duplicate
+                valid = false
+            else
+                names.push(name.value.clone())
+                if encoded.len() > 0
+                    encoded = encoded + ","
+                encoded = encoded + name.value
+                index = QdbSqlCreate.skip_space(sql, index + name.used)
+                if index < sql.len() && sql.char(index) == 44
+                    index = QdbSqlCreate.skip_space(sql, index + 1)
+                elsif index < sql.len() && sql.char(index) == 41
+                    finished = true
+                    index = index + 1
+                else
+                    valid = false
+    if !valid || !finished || names.len() == 0
+        SqlCreateNameListError
+    else
+        SqlCreateNameListParsed(encoded, index)
+
+static QdbSqlCreate.csv_item(value: &String, target: Int) -> String ! alloc
+    index = 0
+    start = 0
+    item = 0
+    while index <= value.len()
+        if index == value.len() || value.char(index) == 44
+            if item == target
+                return value.slice(start, index)
+            item = item + 1
+            start = index + 1
+        index = index + 1
+    d""
+
+static QdbSqlCreate.csv_count(value: &String) -> Int
+    if value.len() == 0
+        return 0
+    count = 1
+    index = 0
+    while index < value.len()
+        if value.char(index) == 44
+            count = count + 1
+        index = index + 1
+    count
+
+static QdbSqlCreate.find_column(columns: &List[QdbColumnDefinition], name: &String) -> Int
+    index = 0
+    while index < columns.len()
+        if columns.get(index).name.eq(name) != 0
+            return index
+        index = index + 1
+    -1
+
+static QdbSqlCreate.type_tag(name: &String) -> Int ! alloc
+    if QdbSqlCreate.ascii_equal(name, &d"boolean") || QdbSqlCreate.ascii_equal(name, &d"bool")
+        TAG_BOOLEAN
+    elsif QdbSqlCreate.ascii_equal(name, &d"byte")
+        TAG_BYTE
+    elsif QdbSqlCreate.ascii_equal(name, &d"short") || QdbSqlCreate.ascii_equal(name, &d"smallint") || QdbSqlCreate.ascii_equal(name, &d"int2") || QdbSqlCreate.ascii_equal(name, &d"smallserial")
+        TAG_SHORT
+    elsif QdbSqlCreate.ascii_equal(name, &d"int") || QdbSqlCreate.ascii_equal(name, &d"integer") || QdbSqlCreate.ascii_equal(name, &d"int4") || QdbSqlCreate.ascii_equal(name, &d"serial")
+        TAG_INT
+    elsif QdbSqlCreate.ascii_equal(name, &d"long") || QdbSqlCreate.ascii_equal(name, &d"bigint") || QdbSqlCreate.ascii_equal(name, &d"int8") || QdbSqlCreate.ascii_equal(name, &d"bigserial")
+        TAG_LONG
+    elsif QdbSqlCreate.ascii_equal(name, &d"date")
+        TAG_DATE
+    elsif QdbSqlCreate.ascii_equal(name, &d"timestamp") || QdbSqlCreate.ascii_equal(name, &d"timestamptz")
+        TAG_TIMESTAMP
+    elsif QdbSqlCreate.ascii_equal(name, &d"float") || QdbSqlCreate.ascii_equal(name, &d"real") || QdbSqlCreate.ascii_equal(name, &d"float4")
+        TAG_FLOAT
+    elsif QdbSqlCreate.ascii_equal(name, &d"double") || QdbSqlCreate.ascii_equal(name, &d"float8") || QdbSqlCreate.ascii_equal(name, &d"numeric") || QdbSqlCreate.ascii_equal(name, &d"decimal")
+        TAG_DOUBLE
+    elsif QdbSqlCreate.ascii_equal(name, &d"string") || QdbSqlCreate.ascii_equal(name, &d"text") || QdbSqlCreate.ascii_equal(name, &d"varchar") || QdbSqlCreate.ascii_equal(name, &d"character") || QdbSqlCreate.ascii_equal(name, &d"char")
+        TAG_STRING
+    else
+        0
+
+static QdbSqlCreate.ascii_equal(left: &String, right: &String) -> Bool ! alloc
+    if left.len() != right.len()
+        return false
+    index = 0
+    equal = true
+    while index < left.len() && equal
+        if QdbSqlCreate.lower_ascii(left.char(index)) != right.char(index)
+            equal = false
+        index = index + 1
+    equal
+
+static QdbSqlCreate.keyword_at(sql: &String, position: Int, keyword: &String) -> Bool
+    if position < 0 || position + keyword.len() > sql.len()
+        return false
+    index = 0
+    equal = true
+    while index < keyword.len() && equal
+        code = sql.char(position + index)
+        if code >= 65 && code <= 90
+            code = code + 32
+        if code != keyword.char(index)
+            equal = false
+        index = index + 1
+    end = position + keyword.len()
+    equal && (end == sql.len() || QdbSqlCreate.is_space(sql.char(end)) || sql.char(end) == 40)
+
+static QdbSqlCreate.is_space(code: Int) -> Bool
+    code == 32 || code == 9 || code == 10 || code == 13
+
+static QdbSqlCreate.skip_space(sql: &String, position: Int) -> Int
+    index = position
+    while index < sql.len() && QdbSqlCreate.is_space(sql.char(index))
+        index = index + 1
+    index
+
+static QdbSqlCreate.read_name(sql: &String, position: Int) -> SqlCreateName ! alloc
+    index = position
+    if index >= sql.len() || !qdb_column_name_start(QdbSqlCreate.lower_ascii(sql.char(index)))
+        return SqlCreateName(d"", 0)
+    value = d""
+    while index < sql.len() && qdb_column_name_continue(QdbSqlCreate.lower_ascii(sql.char(index)))
+        value = value + utf8_codepoint_string(QdbSqlCreate.lower_ascii(sql.char(index)))
+        index = index + 1
+    SqlCreateName(value, index - position)
+
+static QdbSqlCreate.lower_ascii(code: Int) -> Int
+    if code >= 65 && code <= 90
+        code + 32
+    else
+        code
+
+static QdbSqlCreate.skip_column_tail(sql: &String, position: Int) -> Int
+    index = position
+    depth = 0
+    in_string = false
+    while index < sql.len()
+        code = sql.char(index)
+        if code == 39
+            if in_string && index + 1 < sql.len() && sql.char(index + 1) == 39
+                index = index + 1
+            else
+                in_string = !in_string
+        elsif !in_string && code == 40
+            depth = depth + 1
+        elsif !in_string && code == 41
+            if depth == 0
+                return index
+            depth = depth - 1
+        elsif !in_string && code == 44 && depth == 0
+            return index
+        index = index + 1
+    index
+
+static QdbSqlCreate.trim_sql(value: &String) -> String ! alloc
+    start = 0
+    end = value.len()
+    while start < end && QdbSqlCreate.is_space(value.char(start))
+        start = start + 1
+    while end > start && QdbSqlCreate.is_space(value.char(end - 1))
+        end = end - 1
+    value.slice(start, end)
+
+static QdbSqlCreate.lower_ascii_string(value: &String) -> String ! alloc
+    output = d""
+    index = 0
+    while index < value.len()
+        output = output + utf8_codepoint_string(QdbSqlCreate.lower_ascii(value.char(index)))
+        index = index + 1
+    output
+
+static QdbSqlCreate.index_after(value: &String, needle: &String, start: Int) -> Int ! alloc
+    found = value.slice(start, value.len()).index_of(needle)
+    if found < 0
+        -1
+    else
+        start + found
+
+struct SqlCreateName
+    value: String
+    used: Int

@@ -1,0 +1,13 @@
+import "qdb_types.sal"
+
+struct QdbCascadeTransition
+    parent_table: String
+    parent_columns: String
+    child_table: String
+    child_columns: String
+    before: List[Scalar]
+    after: List[Scalar]
+    deleted: Bool
+
+init QdbCascadeTransition(parent_table: String, parent_columns: String, child_table: String, child_columns: String, before: List[Scalar], after: List[Scalar], deleted: Bool)
+    QdbCascadeTransition(parent_table, parent_columns, child_table, child_columns, before, after, deleted)

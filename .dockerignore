@@ -1,0 +1,12 @@
+.git
+.gitignore
+.dockerignore
+AGENTS.md
+.sal-cache/
+reference/
+sal_modules/
+target/
+tests/
+docs/
+*.log
+*.tmp

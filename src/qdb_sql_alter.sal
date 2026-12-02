@@ -1,0 +1,298 @@
+import "qdb_column_definition.sal"
+import "qdb_schema_option.sal"
+import "qdb_sql_create.sal"
+
+struct QdbSqlAlter
+    marker: Int
+
+enum SqlAlterResult
+    SqlAlterNotAlter
+    SqlAlterError(Error)
+    SqlAlterParsed(String, QdbColumnDefinition, QdbSchemaOption, Bool)
+    SqlAlterConstraintParsed(String, String, String, String)
+    SqlAlterForeignKeyParsed(String, String, String, String, String, Bool, Bool)
+    SqlAlterDropConstraintParsed(String, String, Bool)
+
+
+static QdbSqlAlter.parse(sql: &String) -> SqlAlterResult ! alloc
+    position = QdbSqlAlter.skip_space(sql, 0)
+    if !QdbSqlAlter.keyword_at(sql, position, &d"alter")
+        return SqlAlterNotAlter
+    position = QdbSqlAlter.skip_space(sql, position + 5)
+    if !QdbSqlAlter.keyword_at(sql, position, &d"table")
+        return SqlAlterError(error_new(d"unsupported ALTER statement"))
+    position = QdbSqlAlter.skip_space(sql, position + 5)
+    name_end = QdbSqlAlter.read_identifier_end(sql, position)
+    if name_end == position
+        return SqlAlterError(error_new(d"ALTER TABLE requires a table name"))
+    raw_table_name = sql.slice(position, name_end)
+    table_name = QdbSqlAlter.lower_ascii(&raw_table_name)
+    position = QdbSqlAlter.skip_space(sql, name_end)
+    if QdbSqlAlter.keyword_at(sql, position, &d"drop")
+        return QdbSqlAlter.parse_drop_constraint(sql, table_name, position + 4)
+    if !QdbSqlAlter.keyword_at(sql, position, &d"add")
+        return SqlAlterError(error_new(d"only ALTER TABLE ADD COLUMN is supported"))
+    position = QdbSqlAlter.skip_space(sql, position + 3)
+    if QdbSqlAlter.keyword_at(sql, position, &d"constraint")
+        return QdbSqlAlter.parse_add_constraint(sql, table_name, position + 10)
+    if QdbSqlAlter.keyword_at(sql, position, &d"column")
+        position = QdbSqlAlter.skip_space(sql, position + 6)
+    if_not_exists = false
+    if QdbSqlAlter.keyword_at(sql, position, &d"if")
+        if_position = QdbSqlAlter.skip_space(sql, position + 2)
+        if QdbSqlAlter.keyword_at(sql, if_position, &d"not")
+            exists_position = QdbSqlAlter.skip_space(sql, if_position + 3)
+            if QdbSqlAlter.keyword_at(sql, exists_position, &d"exists")
+                position = QdbSqlAlter.skip_space(sql, exists_position + 6)
+                if_not_exists = true
+            else
+                return SqlAlterError(error_new(d"expected EXISTS after IF NOT"))
+        else
+            return SqlAlterError(error_new(d"expected NOT EXISTS after IF"))
+    raw_definition = sql.slice(position, sql.len())
+    definition = QdbSqlAlter.trim(&raw_definition)
+    if definition.len() == 0
+        return SqlAlterError(error_new(d"ALTER TABLE ADD COLUMN requires a definition"))
+    probe = "CREATE TABLE qdb_alter_probe (" + definition + ")"
+    match QdbSqlCreate.parse(&probe)
+        SqlCreateError(err) => SqlAlterError(err)
+        SqlCreateNotCreate => SqlAlterError(error_new(d"invalid ALTER TABLE ADD COLUMN definition"))
+        SqlCreateParsed(_, columns, options) =>
+            if columns.len() != 1 || options.len() != 1
+                SqlAlterError(error_new(d"ALTER TABLE ADD COLUMN requires exactly one column"))
+            else
+                SqlAlterParsed(table_name, columns.get(0).clone(), options.get(0).clone(), if_not_exists)
+
+static QdbSqlAlter.parse_add_constraint(sql: &String, table_name: String, position: Int) -> SqlAlterResult ! alloc
+    position = QdbSqlAlter.skip_space(sql, position)
+    name_end = QdbSqlAlter.read_identifier_end(sql, position)
+    if name_end == position
+        return SqlAlterError(error_new(d"ALTER TABLE ADD CONSTRAINT requires a name"))
+    constraint_name = QdbSqlAlter.lower_ascii(&sql.slice(position, name_end))
+    position = QdbSqlAlter.skip_space(sql, name_end)
+    kind_end = QdbSqlAlter.read_identifier_end(sql, position)
+    kind = QdbSqlAlter.lower_ascii(&sql.slice(position, kind_end))
+    if kind.eq(&d"primary") != 0
+        key_position = QdbSqlAlter.skip_space(sql, kind_end)
+        key_end = QdbSqlAlter.read_identifier_end(sql, key_position)
+        key_name = QdbSqlAlter.lower_ascii(&sql.slice(key_position, key_end))
+        if key_name.eq(&d"key") == 0
+            return SqlAlterError(error_new(d"unsupported ALTER TABLE constraint"))
+        kind = d"primary key"
+        kind_end = key_end
+    elsif kind.eq(&d"foreign") != 0
+        key_position = QdbSqlAlter.skip_space(sql, kind_end)
+        key_end = QdbSqlAlter.read_identifier_end(sql, key_position)
+        key_name = QdbSqlAlter.lower_ascii(&sql.slice(key_position, key_end))
+        if key_name.eq(&d"key") == 0
+            return SqlAlterError(error_new(d"unsupported ALTER TABLE constraint"))
+        return QdbSqlAlter.parse_foreign_key(sql, table_name, constraint_name, QdbSqlAlter.skip_space(sql, key_end))
+    elsif kind.eq(&d"unique") == 0
+        return SqlAlterError(error_new(d"unsupported ALTER TABLE constraint"))
+    position = QdbSqlAlter.skip_space(sql, kind_end)
+    if position >= sql.len() || sql.char(position) != 40
+        return SqlAlterError(error_new(kind + " constraint requires a column list"))
+    position = QdbSqlAlter.skip_space(sql, position + 1)
+    column_names = d""
+    finished = false
+    valid_columns = true
+    while position < sql.len() && !finished && valid_columns
+        column_end = QdbSqlAlter.read_identifier_end(sql, position)
+        if column_end == position
+            valid_columns = false
+        else
+            column_name = QdbSqlAlter.lower_ascii(&sql.slice(position, column_end))
+            if column_names.len() > 0
+                column_names = column_names + ","
+            column_names = column_names + column_name
+            position = QdbSqlAlter.skip_space(sql, column_end)
+            if position < sql.len() && sql.char(position) == 44
+                position = QdbSqlAlter.skip_space(sql, position + 1)
+            elsif position < sql.len() && sql.char(position) == 41
+                finished = true
+                position = position + 1
+            else
+                valid_columns = false
+    if !valid_columns || !finished
+        return SqlAlterError(error_new(d"invalid constraint column list"))
+    if kind.eq(&d"unique") != 0 && column_names.index_of(&d",") >= 0
+        return SqlAlterError(error_new(d"composite UNIQUE constraints are not supported yet"))
+    position = QdbSqlAlter.skip_space(sql, position)
+    if position < sql.len() && sql.char(position) == 59
+        position = QdbSqlAlter.skip_space(sql, position + 1)
+    if position != sql.len()
+        SqlAlterError(error_new(d"invalid constraint syntax"))
+    else
+        SqlAlterConstraintParsed(table_name, constraint_name, column_names, kind)
+
+static QdbSqlAlter.parse_foreign_key(sql: &String, table_name: String, constraint_name: String, position: Int) -> SqlAlterResult ! alloc
+    if position >= sql.len() || sql.char(position) != 40
+        return SqlAlterError(error_new(d"foreign key constraint requires a column list"))
+    column_names = d""
+    list_position = QdbSqlAlter.skip_space(sql, position + 1)
+    child_finished = false
+    child_valid = true
+    while list_position < sql.len() && !child_finished && child_valid
+        column_end = QdbSqlAlter.read_identifier_end(sql, list_position)
+        if column_end == list_position
+            child_valid = false
+        else
+            column_name = QdbSqlAlter.lower_ascii(&sql.slice(list_position, column_end))
+            if column_names.len() > 0
+                column_names = column_names + ","
+            column_names = column_names + column_name
+            list_position = QdbSqlAlter.skip_space(sql, column_end)
+            if list_position < sql.len() && sql.char(list_position) == 44
+                list_position = QdbSqlAlter.skip_space(sql, list_position + 1)
+            elsif list_position < sql.len() && sql.char(list_position) == 41
+                child_finished = true
+                list_position = list_position + 1
+            else
+                child_valid = false
+    if !child_valid || !child_finished
+        return SqlAlterError(error_new(d"invalid foreign-key column list"))
+    reference_position = QdbSqlAlter.skip_space(sql, list_position)
+    if !QdbSqlAlter.keyword_at(sql, reference_position, &d"references")
+        return SqlAlterError(error_new(d"FOREIGN KEY requires REFERENCES"))
+    target_start = QdbSqlAlter.skip_space(sql, reference_position + 10)
+    target_end = QdbSqlAlter.read_identifier_end(sql, target_start)
+    if target_end == target_start
+        return SqlAlterError(error_new(d"invalid foreign-key reference"))
+    target_table = QdbSqlAlter.lower_ascii(&sql.slice(target_start, target_end))
+    target_column_start = QdbSqlAlter.skip_space(sql, target_end)
+    if target_column_start >= sql.len() || sql.char(target_column_start) != 40
+        return SqlAlterError(error_new(d"FOREIGN KEY REFERENCES requires a target column list"))
+    target_columns = d""
+    list_position = QdbSqlAlter.skip_space(sql, target_column_start + 1)
+    target_finished = false
+    target_valid = true
+    while list_position < sql.len() && !target_finished && target_valid
+        target_column_end = QdbSqlAlter.read_identifier_end(sql, list_position)
+        if target_column_end == list_position
+            target_valid = false
+        else
+            target_column = QdbSqlAlter.lower_ascii(&sql.slice(list_position, target_column_end))
+            if target_columns.len() > 0
+                target_columns = target_columns + ","
+            target_columns = target_columns + target_column
+            list_position = QdbSqlAlter.skip_space(sql, target_column_end)
+            if list_position < sql.len() && sql.char(list_position) == 44
+                list_position = QdbSqlAlter.skip_space(sql, list_position + 1)
+            elsif list_position < sql.len() && sql.char(list_position) == 41
+                target_finished = true
+                list_position = list_position + 1
+            else
+                target_valid = false
+    if !target_valid || !target_finished
+        return SqlAlterError(error_new(d"invalid foreign-key target column list"))
+    finish = QdbSqlAlter.skip_space(sql, list_position)
+    suffix = QdbSqlAlter.lower_ascii(&sql.slice(finish, sql.len()))
+    suffix = QdbSqlAlter.trim(&suffix)
+    on_delete = false
+    on_update = false
+    if suffix.len() == 0
+        ()
+    elsif suffix.eq(&d"on delete cascade") != 0
+        on_delete = true
+    elsif suffix.eq(&d"on update cascade") != 0
+        on_update = true
+    elsif suffix.eq(&d"on delete cascade on update cascade") != 0
+        on_delete = true
+        on_update = true
+    elsif suffix.eq(&d"on update cascade on delete cascade") != 0
+        on_delete = true
+        on_update = true
+    else
+        return SqlAlterError(error_new(d"unsupported ALTER TABLE FOREIGN KEY clause"))
+    SqlAlterForeignKeyParsed(table_name, constraint_name, column_names, target_table, target_columns, on_delete, on_update)
+
+static QdbSqlAlter.parse_drop_constraint(sql: &String, table_name: String, position: Int) -> SqlAlterResult ! alloc
+    position = QdbSqlAlter.skip_space(sql, position)
+    if !QdbSqlAlter.keyword_at(sql, position, &d"constraint")
+        return SqlAlterError(error_new(d"ALTER TABLE DROP requires CONSTRAINT"))
+    position = QdbSqlAlter.skip_space(sql, position + 10)
+    if_exists = false
+    if QdbSqlAlter.keyword_at(sql, position, &d"if")
+        exists_position = QdbSqlAlter.skip_space(sql, position + 2)
+        if !QdbSqlAlter.keyword_at(sql, exists_position, &d"exists")
+            return SqlAlterError(error_new(d"expected EXISTS after IF"))
+        position = QdbSqlAlter.skip_space(sql, exists_position + 6)
+        if_exists = true
+    name_end = QdbSqlAlter.read_identifier_end(sql, position)
+    if name_end == position
+        return SqlAlterError(error_new(d"ALTER TABLE DROP CONSTRAINT requires a constraint name"))
+    raw_name = sql.slice(position, name_end)
+    constraint_name = QdbSqlAlter.lower_ascii(&raw_name)
+    position = QdbSqlAlter.skip_space(sql, name_end)
+    if position < sql.len() && sql.char(position) == 59
+        position = QdbSqlAlter.skip_space(sql, position + 1)
+    if position != sql.len()
+        SqlAlterError(error_new(d"unsupported ALTER TABLE DROP CONSTRAINT clause"))
+    else
+        SqlAlterDropConstraintParsed(table_name, constraint_name, if_exists)
+
+static QdbSqlAlter.keyword_at(sql: &String, position: Int, keyword: &String) -> Bool
+    if position < 0 || position + keyword.len() > sql.len()
+        return false
+    index = 0
+    matches = true
+    while index < keyword.len() && matches
+        actual = sql.char(position + index)
+        if actual >= 65 && actual <= 90
+            actual = actual + 32
+        if actual != keyword.char(index)
+            matches = false
+        index = index + 1
+    boundary = position + keyword.len()
+    if !matches || boundary == sql.len()
+        matches
+    else
+        code = sql.char(boundary)
+        !QdbSqlAlter.identifier_continue(code)
+
+static QdbSqlAlter.skip_space(sql: &String, position: Int) -> Int
+    index = position
+    while index < sql.len() && QdbSqlAlter.space(sql.char(index))
+        index = index + 1
+    index
+
+static QdbSqlAlter.read_identifier_end(sql: &String, position: Int) -> Int
+    if position >= sql.len() || !QdbSqlAlter.identifier_start(sql.char(position))
+        return position
+    index = position + 1
+    while index < sql.len() && QdbSqlAlter.identifier_continue(sql.char(index))
+        index = index + 1
+    index
+
+static QdbSqlAlter.lower_ascii(text: &String) -> String ! alloc
+    result = d""
+    index = 0
+    while index < text.len()
+        code = text.char(index)
+        if code >= 65 && code <= 90
+            code = code + 32
+        result = result + utf8_codepoint_string(code)
+        index = index + 1
+    result
+
+static QdbSqlAlter.trim(text: &String) -> String ! alloc
+    start = 0
+    end = text.len()
+    while start < end && QdbSqlAlter.space(text.char(start))
+        start = start + 1
+    while end > start && QdbSqlAlter.space(text.char(end - 1))
+        end = end - 1
+    if end > start && text.char(end - 1) == 59
+        end = end - 1
+        while end > start && QdbSqlAlter.space(text.char(end - 1))
+            end = end - 1
+    text.slice(start, end)
+
+static QdbSqlAlter.identifier_start(code: Int) -> Bool
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
+
+static QdbSqlAlter.identifier_continue(code: Int) -> Bool
+    QdbSqlAlter.identifier_start(code) || (code >= 48 && code <= 57)
+
+static QdbSqlAlter.space(code: Int) -> Bool
+    code == 32 || code == 9 || code == 10 || code == 13

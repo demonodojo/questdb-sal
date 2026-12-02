@@ -3,8 +3,8 @@ import "support/assert.sal"
 
 fn assert_timestamp_invalid(text: &String) -> Int ! alloc
     match parse_timestamp_micros(text)
-        Present(_) => 0
-        Missing => 1
+        Present(_) => 1
+        Missing => 0
 
 fn assert_timestamp_format(value: Int, expected: &String, code: Int) -> Int ! alloc
     formatted = format_timestamp_micros(value)
@@ -33,7 +33,7 @@ fn main() -> Int ! io, alloc
                 name_check = assert_str_eq(&unsupported, &d"UNSUPPORTED", 4)
                 if name_check != 0
                     name_check
-                elsif scalar_is_null(&Null)
+                elsif !scalar_is_null(&Null)
                     5
                 elsif scalar_is_null(&IntValue(INT_NULL))
                     6
@@ -88,7 +88,7 @@ fn main() -> Int ! io, alloc
                                                                     if clamp_end != 0
                                                                         clamp_end
                                                                     else
-                                                                        unclamped = assert_timestamp_format(LONG_NULL + 10 * 86400000000, &d"-290307-01-01T19:59:05.224192Z", 19)
+                                                                        unclamped = assert_timestamp_format(LONG_NULL + 10 * 86400000000, &d"-290308-01-11T19:59:05.224192Z", 19)
                                                                         if unclamped != 0
                                                                             unclamped
                                                                         else

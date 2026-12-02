@@ -1,0 +1,2234 @@
+{
+  "setup_sql": [
+    "CREATE TABLE tx_rows (id int PRIMARY KEY, value text NOT NULL)",
+    "CREATE TABLE named_constraint_rows (id int, value text)",
+    "INSERT INTO named_constraint_rows (id, value) VALUES (1, 'one')",
+    "INSERT INTO named_constraint_rows (id, value) VALUES (2, 'two')",
+    "CREATE TABLE named_rollback_rows (id int, value text)",
+    "CREATE TABLE named_duplicate_rows (id int, value text)",
+    "INSERT INTO named_duplicate_rows (id, value) VALUES (1, 'same')",
+    "INSERT INTO named_duplicate_rows (id, value) VALUES (2, 'same')"
+  ],
+  "queries_in_order_on_one_connection": [
+    "BEGIN",
+    "INSERT INTO tx_rows (id, value) VALUES (1, 'before')",
+    "UPDATE tx_rows SET value = 'updated' WHERE id = 1",
+    "DELETE FROM tx_rows WHERE id = 1",
+    "SELECT * FROM tx_rows",
+    "ROLLBACK",
+    "SELECT * FROM tx_rows",
+    "BEGIN",
+    "CREATE TABLE txn_ddl_rollback (id int)",
+    "ROLLBACK",
+    "BEGIN",
+    "INSERT INTO tx_rows (id, value) VALUES (2, 'before')",
+    "UPDATE tx_rows SET value = 'committed' WHERE id = 2",
+    "SELECT * FROM tx_rows",
+    "COMMIT",
+    "SELECT * FROM tx_rows",
+    "BEGIN",
+    "CREATE TABLE txn_ddl_rows (id int NOT NULL)",
+    "INSERT INTO txn_ddl_rows (id) VALUES (7)",
+    "COMMIT",
+    "SELECT * FROM txn_ddl_rows",
+    "BEGIN",
+    "ALTER TABLE named_constraint_rows ADD CONSTRAINT named_constraint_rows_value_key UNIQUE (value)",
+    "SELECT * FROM named_constraint_rows",
+    "COMMIT",
+    "INSERT INTO named_constraint_rows (id, value) VALUES (3, 'one')",
+    "INSERT INTO named_constraint_rows (id, value) VALUES (4, 'four')",
+    "SELECT * FROM named_constraint_rows",
+    "BEGIN",
+    "ALTER TABLE named_rollback_rows ADD CONSTRAINT named_rollback_rows_value_key UNIQUE (value)",
+    "ROLLBACK",
+    "INSERT INTO named_rollback_rows (id, value) VALUES (1, 'same')",
+    "INSERT INTO named_rollback_rows (id, value) VALUES (2, 'same')",
+    "SELECT * FROM named_rollback_rows",
+    "ALTER TABLE named_duplicate_rows ADD CONSTRAINT named_duplicate_rows_value_key UNIQUE (value)",
+    "SELECT * FROM named_duplicate_rows",
+    "BEGIN",
+    "ALTER TABLE txn_ddl_rows ADD COLUMN active boolean NOT NULL DEFAULT false",
+    "SELECT * FROM txn_ddl_rows",
+    "ALTER TABLE txn_ddl_rows ADD COLUMN IF NOT EXISTS active boolean DEFAULT true",
+    "COMMIT",
+    "SELECT * FROM txn_ddl_rows",
+    "INSERT INTO txn_ddl_rows (id) VALUES (8)",
+    "SELECT * FROM txn_ddl_rows",
+    "BEGIN",
+    "ALTER TABLE txn_ddl_rows ADD COLUMN code text UNIQUE",
+    "SELECT * FROM txn_ddl_rows",
+    "COMMIT",
+    "INSERT INTO txn_ddl_rows (id, code) VALUES (9, 'unique')",
+    "SELECT * FROM txn_ddl_rows",
+    "BEGIN",
+    "ALTER TABLE txn_ddl_rows ADD COLUMN primary_code text PRIMARY KEY",
+    "ROLLBACK",
+    "SELECT * FROM txn_ddl_rows",
+    "BEGIN",
+    "ALTER TABLE txn_ddl_rows ADD COLUMN note text DEFAULT 'new'",
+    "ROLLBACK",
+    "SELECT * FROM txn_ddl_rows",
+    "BEGIN",
+    "DROP TABLE txn_ddl_rows",
+    "ROLLBACK",
+    "SELECT * FROM txn_ddl_rows",
+    "BEGIN",
+    "DROP TABLE txn_ddl_rows",
+    "COMMIT",
+    "BEGIN",
+    "UPDATE tx_rows SET value = NULL WHERE id = 2",
+    "SELECT * FROM tx_rows",
+    "ROLLBACK",
+    "SELECT * FROM tx_rows",
+    "BEGIN",
+    "UPDATE tx_rows SET value = NULL WHERE id = 2",
+    "COMMIT",
+    "SELECT * FROM tx_rows",
+    "BEGIN",
+    "DELETE FROM tx_rows WHERE id = 2",
+    "COMMIT",
+    "SELECT * FROM tx_rows",
+    "BEGIN",
+    "INSERT INTO tx_rows (id, value) VALUES (3, 'uncommitted')",
+    "<DISCONNECT>",
+    "SELECT * FROM tx_rows"
+  ],
+  "fixture": "/home/jmdiez/Trabajo/demonodojo/questdb-sal/tests/fixtures/h1",
+  "sal_commit": "worktree",
+  "rust_commit": "9a1abc098f416836f6b7f6cba3a3595a53376729",
+  "exact_packet_match_per_query": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "exact_packet_match": true,
+  "sal_packets": [
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "555044415445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "44454c455445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "435245415445205441424c4500"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "555044415445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013200000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013200000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "435245415445205441424c4500"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0001696400000000000000000000170004ffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00010000000137"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00020000000131000000036f6e65"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000374776f"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6475706c69636174652076616c756520696e20756e6971756520636f6c756d6e206076616c7565600000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00020000000131000000036f6e65"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000374776f"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013400000004666f7572"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001310000000473616d65"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000473616d65"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6475706c69636174652076616c756520696e20756e6971756520636f6c756d6e206076616c7565600000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001310000000473616d65"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000473616d65"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001370000000166"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001370000000166"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001370000000166"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001380000000166"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00030000000139000000016600000006756e69717565"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6e756c6c2076616c756520696e20636f6c756d6e20607072696d6172795f636f6465602076696f6c61746573206e6f742d6e756c6c20636f6e73747261696e740000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "45"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00030000000139000000016600000006756e69717565"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00030000000139000000016600000006756e69717565"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "44524f50205441424c4500"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00030000000139000000016600000006756e69717565"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "44524f50205441424c4500"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6e756c6c2076616c756520696e20636f6c756d6e206076616c7565602076696f6c61746573206e6f742d6e756c6c20636f6e73747261696e740000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "45"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d63757272656e74207472616e73616374696f6e2069732061626f727465643b20697373756520524f4c4c4241434b0000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "45"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013200000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6e756c6c2076616c756520696e20636f6c756d6e206076616c7565602076696f6c61746573206e6f742d6e756c6c20636f6e73747261696e740000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "45"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d63757272656e74207472616e73616374696f6e2069732061626f7274656420616e642077617320726f6c6c6564206261636b0000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013200000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "44454c455445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ]
+  ],
+  "rust_packets": [
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "555044415445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "44454c455445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "435245415445205441424c4500"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "555044415445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013200000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013200000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "435245415445205441424c4500"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0001696400000000000000000000170004ffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00010000000137"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00020000000131000000036f6e65"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000374776f"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6475706c69636174652076616c756520696e20756e6971756520636f6c756d6e206076616c7565600000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00020000000131000000036f6e65"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000374776f"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013400000004666f7572"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001310000000473616d65"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000473616d65"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6475706c69636174652076616c756520696e20756e6971756520636f6c756d6e206076616c7565600000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001310000000473616d65"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000473616d65"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001370000000166"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001370000000166"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001370000000166"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001380000000166"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00030000000139000000016600000006756e69717565"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6e756c6c2076616c756520696e20636f6c756d6e20607072696d6172795f636f6465602076696f6c61746573206e6f742d6e756c6c20636f6e73747261696e740000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "45"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00030000000139000000016600000006756e69717565"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "4f4b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00030000000139000000016600000006756e69717565"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "44524f50205441424c4500"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0003696400000000000000000000170004ffffffff000061637469766500000000000000000000100001ffffffff0000636f64650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001370000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000300000001380000000166ffffffff"
+      },
+      {
+        "kind": "D",
+        "body_hex": "00030000000139000000016600000006756e69717565"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "44524f50205441424c4500"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6e756c6c2076616c756520696e20636f6c756d6e206076616c7565602076696f6c61746573206e6f742d6e756c6c20636f6e73747261696e740000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "45"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d63757272656e74207472616e73616374696f6e2069732061626f727465643b20697373756520524f4c4c4241434b0000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "45"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "524f4c4c4241434b00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013200000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d6e756c6c2076616c756520696e20636f6c756d6e206076616c7565602076696f6c61746573206e6f742d6e756c6c20636f6e73747261696e740000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "45"
+      }
+    ],
+    [
+      {
+        "kind": "E",
+        "body_hex": "534552524f5200564552524f5200433030303030004d63757272656e74207472616e73616374696f6e2069732061626f7274656420616e642077617320726f6c6c6564206261636b0000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "0002000000013200000009636f6d6d6974746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "44454c455445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "434f4d4d495400"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "424547494e00"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [
+      {
+        "kind": "C",
+        "body_hex": "494e534552542030203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "54"
+      }
+    ],
+    [],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203000"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ]
+  ]
+}

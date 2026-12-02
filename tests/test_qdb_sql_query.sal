@@ -1,10 +1,26 @@
 import "../src/qdb_sql_query.sal"
+import "../src/qdb_float32_cast.sal"
 
 fn assert_query_output(sql: &String, expected: &String, code: Int) -> Int ! io, alloc
+    assert_query_output_at(sql, expected, code, &d"tests/fixtures/h1")
+
+fn assert_query_json_output(sql: &String, expected: &String, code: Int) -> Int ! io, alloc
     match SqlQuery.parse(sql)
         SqlQueryParseError(_) => code
         SqlQueryParsed(query) =>
-            match query.run(&d"tests/fixtures/h1")
+            match query.run_json(&d"tests/fixtures/h1", sql)
+                SqlQueryRunError(_) => code
+                SqlQueryOutput(output) =>
+                    if output.eq(expected) == 0
+                        code
+                    else
+                        0
+
+fn assert_query_output_at(sql: &String, expected: &String, code: Int, data_dir: &String) -> Int ! io, alloc
+    match SqlQuery.parse(sql)
+        SqlQueryParseError(_) => code
+        SqlQueryParsed(query) =>
+            match query.run(data_dir)
                 SqlQueryRunError(_) => code
                 SqlQueryOutput(output) =>
                     if output.eq(expected) == 0
@@ -20,7 +36,845 @@ fn assert_query_error(sql: &String, code: Int) -> Int ! io, alloc
                 SqlQueryRunError(_) => 0
                 SqlQueryOutput(_) => code
 
+fn assert_query_error_contains(sql: &String, message: &String, code: Int) -> Int ! io, alloc
+    match SqlQuery.parse(sql)
+        SqlQueryParseError(_) => code
+        SqlQueryParsed(query) =>
+            match query.run(&d"tests/fixtures/h1")
+                SqlQueryRunError(err) =>
+                    if err.message.contains(message)
+                        0
+                    else
+                        code
+                SqlQueryOutput(_) => code
+
+fn assert_query_parse_error_contains(sql: &String, message: &String, code: Int) -> Int ! alloc
+    match SqlQuery.parse(sql)
+        SqlQueryParseError(err) =>
+            if err.message.contains(message)
+                0
+            else
+                code
+        SqlQueryParsed(_) => code
+
+fn check_text_negation() -> Int ! alloc
+    ordinary = SqlQuery.project_neg(&Text(d"42.5"), TAG_STRING)
+    ordinary_ok = match ordinary
+        SqlNegValue(value) =>
+            if scalar_to_string(&value).eq(&d"-42.5") == 0
+                false
+            else
+                true
+        SqlNegError(_) => false
+    if !ordinary_ok
+        return 58
+    trimmed = SqlQuery.project_neg(&Text(d" 12d "), TAG_VARCHAR)
+    trimmed_ok = match trimmed
+        SqlNegValue(value) =>
+            if scalar_to_string(&value).eq(&d"-12.0") == 0
+                false
+            else
+                true
+        SqlNegError(_) => false
+    if !trimmed_ok
+        return 59
+    non_finite = SqlQuery.project_neg(&Text(d"Infinity"), TAG_STRING)
+    non_finite_ok = match non_finite
+        SqlNegValue(value) =>
+            if !scalar_is_null(&value)
+                false
+            else
+                true
+        SqlNegError(_) => false
+    if !non_finite_ok
+        return 60
+    invalid = SqlQuery.project_neg(&Text(d"12x"), TAG_STRING)
+    match invalid
+        SqlNegError(message) =>
+            if message.contains(&d"inconvertible value: `12x` [STRING -> DOUBLE]")
+                0
+            else
+                61
+        SqlNegValue(_) => 61
+
+fn check_size_pretty_edges() -> Int ! alloc
+    zero = sql_size_pretty(0)
+    if zero.eq(&d"0.0 B") == 0
+        return 69
+    kib = sql_size_pretty(1024)
+    if kib.eq(&d"1.0 KiB") == 0
+        return 70
+    rounded = sql_size_pretty(1500)
+    if rounded.eq(&d"1.5 KiB") == 0
+        return 71
+    mebibyte = sql_size_pretty(1048576)
+    if mebibyte.eq(&d"1.0 MiB") == 0
+        return 72
+    byte_edge = sql_size_pretty(1023)
+    if byte_edge.eq(&d"1023.0 B") == 0
+        return 73
+    negative = sql_size_pretty(-1024)
+    if negative.eq(&d"-0.0 EiB") == 0
+        return 74
+    maximum = sql_size_pretty(9223372036854775807)
+    if maximum.eq(&d"8.0 EiB") == 0
+        return 75
+    0
+
 fn main() -> Int ! io, alloc
+    json_abs_id = assert_query_json_output(&d"SELECT abs(id) FROM sensors", &d"{\"query\":\"SELECT abs(id) FROM sensors\",\"columns\":[{\"name\":\"abs(id)\",\"type\":\"LONG\"}],\"timestamp\":-1,\"dataset\":[[1],[2],[null],[1]],\"count\":4}", 500)
+    if json_abs_id != 0
+        return json_abs_id
+    json_abs_byte = assert_query_json_output(&d"SELECT abs(b) FROM sensors", &d"{\"query\":\"SELECT abs(b) FROM sensors\",\"columns\":[{\"name\":\"abs(b)\",\"type\":\"SHORT\"}],\"timestamp\":-1,\"dataset\":[[3],[0],[128],[1]],\"count\":4}", 501)
+    if json_abs_byte != 0
+        return json_abs_byte
+    json_abs_double = assert_query_json_output(&d"SELECT abs(reading) FROM sensors", &d"{\"query\":\"SELECT abs(reading) FROM sensors\",\"columns\":[{\"name\":\"abs(reading)\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[1.5],[null],[0.0],[0.0]],\"count\":4}", 502)
+    if json_abs_double != 0
+        return json_abs_double
+    json_exp = assert_query_json_output(&d"SELECT exp(id) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT exp(id) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"exp(id)\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[2.718281828459045]],\"count\":1}", 503)
+    if json_exp != 0
+        return json_exp
+    json_exp_literal = assert_query_json_output(&d"SELECT exp(0) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT exp(0) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"exp(0)\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[1.0]],\"count\":1}", 504)
+    if json_exp_literal != 0
+        return json_exp_literal
+    json_ln_literal = assert_query_json_output(&d"SELECT ln(1) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT ln(1) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"ln(1)\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[0.0]],\"count\":1}", 505)
+    if json_ln_literal != 0
+        return json_ln_literal
+    json_sin_literal = assert_query_json_output(&d"SELECT sin(0) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT sin(0) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"sin(0)\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[0.0]],\"count\":1}", 506)
+    if json_sin_literal != 0
+        return json_sin_literal
+    json_cos_literal = assert_query_json_output(&d"SELECT cos(0) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT cos(0) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"cos(0)\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[1.0]],\"count\":1}", 507)
+    if json_cos_literal != 0
+        return json_cos_literal
+    json_sqrt_literal = assert_query_json_output(&d"SELECT sqrt(4) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT sqrt(4) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"sqrt(4)\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[2.0]],\"count\":1}", 508)
+    if json_sqrt_literal != 0
+        return json_sqrt_literal
+    json_double_cast = assert_query_json_output(&d"SELECT id::double FROM sensors LIMIT 1", &d"{\"query\":\"SELECT id::double FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"id::double\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[1.0]],\"count\":1}", 509)
+    if json_double_cast != 0
+        return json_double_cast
+    json_int_cast = assert_query_json_output(&d"SELECT id::int FROM sensors LIMIT 1", &d"{\"query\":\"SELECT id::int FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"id::int\",\"type\":\"INT\"}],\"timestamp\":-1,\"dataset\":[[1]],\"count\":1}", 510)
+    if json_int_cast != 0
+        return json_int_cast
+    json_long_cast = assert_query_json_output(&d"SELECT id::long FROM sensors LIMIT 1", &d"{\"query\":\"SELECT id::long FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"id::long\",\"type\":\"LONG\"}],\"timestamp\":-1,\"dataset\":[[1]],\"count\":1}", 511)
+    if json_long_cast != 0
+        return json_long_cast
+    json_float_cast = assert_query_json_output(&d"SELECT id::float FROM sensors LIMIT 1", &d"{\"query\":\"SELECT id::float FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"id::float\",\"type\":\"FLOAT\"}],\"timestamp\":-1,\"dataset\":[[1.0]],\"count\":1}", 512)
+    if json_float_cast != 0
+        return json_float_cast
+    json_boolean_cast = assert_query_json_output(&d"SELECT id::boolean FROM sensors LIMIT 1", &d"{\"query\":\"SELECT id::boolean FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"id::boolean\",\"type\":\"BOOLEAN\"}],\"timestamp\":-1,\"dataset\":[[true]],\"count\":1}", 513)
+    if json_boolean_cast != 0
+        return json_boolean_cast
+    json_byte_cast = assert_query_json_output(&d"SELECT id::byte FROM sensors LIMIT 1", &d"{\"query\":\"SELECT id::byte FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"id::byte\",\"type\":\"BYTE\"}],\"timestamp\":-1,\"dataset\":[[1]],\"count\":1}", 514)
+    if json_byte_cast != 0
+        return json_byte_cast
+    json_short_cast = assert_query_json_output(&d"SELECT id::short FROM sensors LIMIT 1", &d"{\"query\":\"SELECT id::short FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"id::short\",\"type\":\"SHORT\"}],\"timestamp\":-1,\"dataset\":[[1]],\"count\":1}", 515)
+    if json_short_cast != 0
+        return json_short_cast
+    json_unicode_text = assert_query_json_output(&d"SELECT note FROM sensors WHERE id = -1 LIMIT 1", &d"{\"query\":\"SELECT note FROM sensors WHERE id = -1 LIMIT 1\",\"columns\":[{\"name\":\"note\",\"type\":\"VARCHAR\"}],\"timestamp\":-1,\"dataset\":[[\"βeta\"]],\"count\":1}", 516)
+    if json_unicode_text != 0
+        return json_unicode_text
+    json_sign_column = assert_query_json_output(&d"SELECT sign(id) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT sign(id) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"sign(id)\",\"type\":\"LONG\"}],\"timestamp\":-1,\"dataset\":[[1]],\"count\":1}", 517)
+    if json_sign_column != 0
+        return json_sign_column
+    json_floor_column = assert_query_json_output(&d"SELECT floor(reading) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT floor(reading) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"floor(reading)\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[1.0]],\"count\":1}", 518)
+    if json_floor_column != 0
+        return json_floor_column
+    json_ceil_column = assert_query_json_output(&d"SELECT ceil(b) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT ceil(b) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"ceil(b)\",\"type\":\"FLOAT\"}],\"timestamp\":-1,\"dataset\":[[3.0]],\"count\":1}", 519)
+    if json_ceil_column != 0
+        return json_ceil_column
+    json_sign_literal = assert_query_json_output(&d"SELECT sign(0) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT sign(0) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"sign(0)\",\"type\":\"INT\"}],\"timestamp\":-1,\"dataset\":[[0]],\"count\":1}", 524)
+    if json_sign_literal != 0
+        return json_sign_literal
+    json_floor_literal = assert_query_json_output(&d"SELECT floor(-1.5) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT floor(-1.5) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"floor(-(1.5))\",\"type\":\"DOUBLE\"}],\"timestamp\":-1,\"dataset\":[[-2.0]],\"count\":1}", 525)
+    if json_floor_literal != 0
+        return json_floor_literal
+    json_ceil_literal = assert_query_json_output(&d"SELECT ceil(1) FROM sensors LIMIT 1", &d"{\"query\":\"SELECT ceil(1) FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"ceil(1)\",\"type\":\"FLOAT\"}],\"timestamp\":-1,\"dataset\":[[1.0]],\"count\":1}", 526)
+    if json_ceil_literal != 0
+        return json_ceil_literal
+    json_string_cast = assert_query_json_output(&d"SELECT note::string FROM sensors LIMIT 1", &d"{\"query\":\"SELECT note::string FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"note::string\",\"type\":\"STRING\"}],\"timestamp\":-1,\"dataset\":[[\"alpha\"]],\"count\":1}", 520)
+    if json_string_cast != 0
+        return json_string_cast
+    json_symbol_cast = assert_query_json_output(&d"SELECT note::symbol FROM sensors LIMIT 1", &d"{\"query\":\"SELECT note::symbol FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"note::symbol\",\"type\":\"VARCHAR\"}],\"timestamp\":-1,\"dataset\":[[\"alpha\"]],\"count\":1}", 521)
+    if json_symbol_cast != 0
+        return json_symbol_cast
+    json_varchar_cast = assert_query_json_output(&d"SELECT id::varchar FROM sensors LIMIT 1", &d"{\"query\":\"SELECT id::varchar FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"id::varchar\",\"type\":\"VARCHAR\"}],\"timestamp\":-1,\"dataset\":[[\"1\"]],\"count\":1}", 522)
+    if json_varchar_cast != 0
+        return json_varchar_cast
+    json_char_cast = assert_query_json_output(&d"SELECT note::char FROM sensors LIMIT 1", &d"{\"query\":\"SELECT note::char FROM sensors LIMIT 1\",\"columns\":[{\"name\":\"note::char\",\"type\":\"CHAR\"}],\"timestamp\":-1,\"dataset\":[[\"a\"]],\"count\":1}", 523)
+    if json_char_cast != 0
+        return json_char_cast
+    left_note = assert_query_output(&d"SELECT left(note, 2) FROM sensors", &d"left(note, 2)\nal\nNULL\n\nβe\n", 430)
+    if left_note != 0
+        return left_note
+    right_note = assert_query_output(&d"SELECT right(note, 2) FROM sensors", &d"right(note, 2)\nha\nNULL\n\nta\n", 431)
+    if right_note != 0
+        return right_note
+    left_zero = assert_query_output(&d"SELECT left(note, 0) FROM sensors", &d"left(note, 0)\n\nNULL\n\n\n", 445)
+    if left_zero != 0
+        return left_zero
+    left_long_count = assert_query_output(&d"SELECT left(note, 10) FROM sensors", &d"left(note, 10)\nalpha\nNULL\n\nβeta\n", 446)
+    if left_long_count != 0
+        return left_long_count
+    left_negative = assert_query_output(&d"SELECT left(note, -1) FROM sensors", &d"left(note, -(1))\nalph\nNULL\n\nβet\n", 432)
+    if left_negative != 0
+        return left_negative
+    right_negative = assert_query_output(&d"SELECT right(note, -2) FROM sensors", &d"right(note, -(2))\npha\nNULL\n\nta\n", 433)
+    if right_negative != 0
+        return right_negative
+    left_unicode_literal = assert_query_output(&d"SELECT left('βeta', 1) FROM sensors LIMIT 1", &d"left('βeta', 1)\nβ\n", 434)
+    if left_unicode_literal != 0
+        return left_unicode_literal
+    right_unicode_literal = assert_query_output(&d"SELECT right('東京', 1) FROM sensors LIMIT 1", &d"right('東京', 1)\n京\n", 435)
+    if right_unicode_literal != 0
+        return right_unicode_literal
+    left_char = assert_query_output(&d"SELECT left(ch, 1) FROM sensors", &d"left(ch, 1)\nA\nNULL\nβ\n東\n", 436)
+    if left_char != 0
+        return left_char
+    left_dynamic_byte_count = assert_query_output(&d"SELECT left(note, b) FROM sensors", &d"left(note, b)\nalp\nNULL\n\nβ\n", 448)
+    if left_dynamic_byte_count != 0
+        return left_dynamic_byte_count
+    right_dynamic_count = assert_query_output(&d"SELECT right(note, id) FROM sensors", &d"right(note, id)\na\nNULL\nNULL\neta\n", 449)
+    if right_dynamic_count != 0
+        return right_dynamic_count
+    left_dynamic_symbol_count = assert_query_output(&d"SELECT left(note, location) FROM sensors", &d"left(note, location)\n\nNULL\n\nβ\n", 450)
+    if left_dynamic_symbol_count != 0
+        return left_dynamic_symbol_count
+    left_dynamic_type = assert_query_error_contains(&d"SELECT left(note, note) FROM sensors", &d"there is no matching function `left`", 451)
+    if left_dynamic_type != 0
+        return left_dynamic_type
+    left_type_error = assert_query_error_contains(&d"SELECT left(id, 1) FROM sensors", &d"there is no matching function `left`", 437)
+    if left_type_error != 0
+        return left_type_error
+    left_count_error = assert_query_error_contains(&d"SELECT left(note, 1.0) FROM sensors", &d"there is no matching function `left`", 438)
+    if left_count_error != 0
+        return left_count_error
+    left_days = assert_query_output_at(&d"SELECT left(note, 2) FROM days", &d"left(note, 2)\nal\nNULL\nbe\n東京\n", 439, &d"tests/fixtures/h2")
+    if left_days != 0
+        return left_days
+    right_days = assert_query_output_at(&d"SELECT right(note, 2) FROM days", &d"right(note, 2)\nha\nNULL\nta\n東京\n", 447, &d"tests/fixtures/h2")
+    if right_days != 0
+        return right_days
+    left_order = assert_query_output(&d"SELECT left(note, 2) FROM sensors ORDER BY left(note, 2)", &d"left(note, 2)\nNULL\n\nal\nβe\n", 440)
+    if left_order != 0
+        return left_order
+    left_order_with_id = assert_query_output(&d"SELECT id, left(note, 1) FROM sensors ORDER BY left(note, 1)", &d"id\tleft(note, 1)\n2\tNULL\nNULL\t\n1\ta\n-1\tβ\n", 441)
+    if left_order_with_id != 0
+        return left_order_with_id
+    right_order = assert_query_output(&d"SELECT right(note, 2) FROM sensors ORDER BY right(note, 2) DESC", &d"right(note, 2)\nta\nha\n\nNULL\n", 442)
+    assert_query_output(&d"SELECT left(note, b) FROM sensors ORDER BY left(note, b)", &d"left(note, b)\nNULL\n\nalp\nβ\n", 452)
+    assert_query_output(&d"SELECT right(note, id) FROM sensors ORDER BY right(note, id)", &d"right(note, id)\nNULL\nNULL\na\neta\n", 453)
+    assert_query_output(&d"SELECT id, left(note, location) FROM sensors ORDER BY left(note, location)", &d"id\tleft(note, location)\n2\tNULL\n1\t\nNULL\t\n-1\tβ\n", 454)
+    if right_order != 0
+        return right_order
+    side_order_missing = assert_query_error_contains(&d"SELECT id FROM sensors ORDER BY left(missing, 1)", &d"Invalid column: missing", 443)
+    if side_order_missing != 0
+        return side_order_missing
+    side_order_type = assert_query_error_contains(&d"SELECT id FROM sensors ORDER BY left(id, 1)", &d"there is no matching function `left`", 444)
+    if side_order_type != 0
+        return side_order_type
+    length_note = assert_query_output(&d"SELECT length(note) FROM sensors", &d"length(note)\n5\n-1\n0\n4\n", 401)
+    if length_note != 0
+        return length_note
+    length_symbol = assert_query_output(&d"SELECT LENGTH(location) FROM sensors", &d"LENGTH(location)\n6\n-1\n6\n2\n", 402)
+    if length_symbol != 0
+        return length_symbol
+    length_char = assert_query_output(&d"SELECT length(ch) FROM sensors", &d"length(ch)\n1\n-1\n1\n1\n", 403)
+    if length_char != 0
+        return length_char
+    length_unicode_literal = assert_query_output(&d"SELECT length('東京') FROM sensors LIMIT 1", &d"length('東京')\n2\n", 407)
+    if length_unicode_literal != 0
+        return length_unicode_literal
+    length_empty_literal = assert_query_output(&d"SELECT length('') FROM sensors LIMIT 1", &d"length('')\n0\n", 408)
+    if length_empty_literal != 0
+        return length_empty_literal
+    length_null_literal = assert_query_output(&d"SELECT length(null) FROM sensors LIMIT 1", &d"length(null)\n-1\n", 409)
+    if length_null_literal != 0
+        return length_null_literal
+    length_missing = assert_query_error_contains(&d"SELECT length(missing) FROM sensors", &d"Invalid column: missing", 404)
+    if length_missing != 0
+        return length_missing
+    length_numeric = assert_query_error_contains(&d"SELECT length(id) FROM sensors", &d"there is no matching function `length` with the argument types: (LONG)", 405)
+    if length_numeric != 0
+        return length_numeric
+    length_numeric_literal = assert_query_error_contains(&d"SELECT length(1) FROM sensors", &d"there is no matching function `length` with the argument types: (LONG)", 410)
+    if length_numeric_literal != 0
+        return length_numeric_literal
+    length_bytes_note = assert_query_output(&d"SELECT length_bytes(note) FROM sensors", &d"length_bytes(note)\n5\n-1\n0\n5\n", 411)
+    if length_bytes_note != 0
+        return length_bytes_note
+    length_bytes_char = assert_query_output(&d"SELECT length_bytes(ch) FROM sensors", &d"length_bytes(ch)\n1\n-1\n2\n3\n", 412)
+    if length_bytes_char != 0
+        return length_bytes_char
+    length_bytes_unicode = assert_query_output(&d"SELECT length_bytes('東京') FROM sensors LIMIT 1", &d"length_bytes('東京')\n6\n", 413)
+    if length_bytes_unicode != 0
+        return length_bytes_unicode
+    length_bytes_null = assert_query_output(&d"SELECT length_bytes(null) FROM sensors LIMIT 1", &d"length_bytes(null)\n-1\n", 414)
+    if length_bytes_null != 0
+        return length_bytes_null
+    length_bytes_type = assert_query_error_contains(&d"SELECT length_bytes(location) FROM sensors", &d"argument type mismatch for function `length_bytes` at #1 expected: VARCHAR, actual: SYMBOL", 415)
+    if length_bytes_type != 0
+        return length_bytes_type
+    length_bytes_arity = assert_query_parse_error_contains(&d"SELECT length_bytes(note, 'x') FROM sensors", &d"wrong number of arguments for function `length_bytes`; expected: 1, provided: 2", 416)
+    if length_bytes_arity != 0
+        return length_bytes_arity
+    length_order = assert_query_output(&d"SELECT length(note) FROM sensors ORDER BY length(note)", &d"length(note)\n-1\n0\n4\n5\n", 417)
+    if length_order != 0
+        return length_order
+    length_bytes_order_desc = assert_query_output(&d"SELECT length_bytes(note) FROM sensors ORDER BY length_bytes(note) DESC", &d"length_bytes(note)\n5\n5\n0\n-1\n", 418)
+    if length_bytes_order_desc != 0
+        return length_bytes_order_desc
+    length_order_missing = assert_query_error_contains(&d"SELECT id FROM sensors ORDER BY length(missing)", &d"Invalid column: missing", 419)
+    if length_order_missing != 0
+        return length_order_missing
+    length_order_type = assert_query_error_contains(&d"SELECT id FROM sensors ORDER BY length(id)", &d"there is no matching function `length` with the argument types: (LONG)", 420)
+    if length_order_type != 0
+        return length_order_type
+    length_days = assert_query_output_at(&d"SELECT length(note) FROM days", &d"length(note)\n5\n-1\n4\n2\n", 421, &d"tests/fixtures/h2")
+    if length_days != 0
+        return length_days
+    length_bytes_days = assert_query_output_at(&d"SELECT length_bytes(note) FROM days", &d"length_bytes(note)\n5\n-1\n4\n6\n", 422, &d"tests/fixtures/h2")
+    if length_bytes_days != 0
+        return length_bytes_days
+    length_arity = assert_query_parse_error_contains(&d"SELECT length(note, location) FROM sensors", &d"wrong number of arguments for function `length`; expected: 1, provided: 2", 406)
+    if length_arity != 0
+        return length_arity
+    schema_all = assert_query_output(&d"SELECT current_schema() FROM sensors", &d"current_schema()\npublic\npublic\npublic\npublic\n", 100)
+    if schema_all != 0
+        return schema_all
+    schema_case = assert_query_output(&d"SELECT CURRENT_SCHEMA() FROM sensors", &d"CURRENT_SCHEMA()\npublic\npublic\npublic\npublic\n", 101)
+    if schema_case != 0
+        return schema_case
+    schema_one = assert_query_output(&d"SELECT current_schema() FROM sensors WHERE id = 1", &d"current_schema()\npublic\n", 102)
+    if schema_one != 0
+        return schema_one
+    schema_empty = assert_query_output(&d"SELECT current_schema() FROM sensors WHERE id > 100", &d"current_schema()\n", 103)
+    if schema_empty != 0
+        return schema_empty
+    schema_limit_zero = assert_query_output(&d"SELECT current_schema() FROM sensors LIMIT 0", &d"current_schema()\n", 106)
+    if schema_limit_zero != 0
+        return schema_limit_zero
+    schema_days = assert_query_output_at(&d"SELECT current_schema() FROM days", &d"current_schema()\npublic\npublic\npublic\npublic\n", 104, &d"tests/fixtures/h2")
+    if schema_days != 0
+        return schema_days
+    schema_arg_error = assert_query_error_contains(&d"SELECT current_schema(note) FROM sensors", &d"wrong number of arguments for function `current_schema`; expected: 0, provided: 1", 105)
+    if schema_arg_error != 0
+        return schema_arg_error
+    schema_qualified = assert_query_output(&d"SELECT pg_catalog.current_schema() FROM sensors", &d"pg_catalog.current_schema()\npublic\npublic\npublic\npublic\n", 107)
+    if schema_qualified != 0
+        return schema_qualified
+    schema_qualified_case = assert_query_output(&d"SELECT Pg_Catalog.CURRENT_SCHEMA() FROM sensors LIMIT 1", &d"Pg_Catalog.CURRENT_SCHEMA()\npublic\n", 108)
+    if schema_qualified_case != 0
+        return schema_qualified_case
+    schema_ordered = assert_query_output(&d"SELECT current_schema() FROM sensors ORDER BY pg_catalog.current_schema() DESC", &d"current_schema()\npublic\npublic\npublic\npublic\n", 110)
+    if schema_ordered != 0
+        return schema_ordered
+    schema_qualified_arg_error = assert_query_error_contains(&d"SELECT pg_catalog.current_schema(1) FROM sensors", &d"wrong number of arguments for function `pg_catalog.current_schema`; expected: 0, provided: 1", 109)
+    if schema_qualified_arg_error != 0
+        return schema_qualified_arg_error
+    database_all = assert_query_output(&d"SELECT current_database() FROM sensors", &d"current_database()\nqdb\nqdb\nqdb\nqdb\n", 111)
+    if database_all != 0
+        return database_all
+    database_case = assert_query_output(&d"SELECT CURRENT_DATABASE() FROM sensors LIMIT 1", &d"CURRENT_DATABASE()\nqdb\n", 112)
+    if database_case != 0
+        return database_case
+    database_one = assert_query_output(&d"SELECT current_database() FROM sensors WHERE id = 1", &d"current_database()\nqdb\n", 113)
+    if database_one != 0
+        return database_one
+    database_empty = assert_query_output(&d"SELECT current_database() FROM sensors WHERE id > 100", &d"current_database()\n", 114)
+    if database_empty != 0
+        return database_empty
+    database_limit_zero = assert_query_output(&d"SELECT current_database() FROM sensors LIMIT 0", &d"current_database()\n", 115)
+    if database_limit_zero != 0
+        return database_limit_zero
+    database_days = assert_query_output_at(&d"SELECT current_database() FROM days", &d"current_database()\nqdb\nqdb\nqdb\nqdb\n", 116, &d"tests/fixtures/h2")
+    if database_days != 0
+        return database_days
+    database_qualified = assert_query_output(&d"SELECT pg_catalog.current_database() FROM sensors", &d"pg_catalog.current_database()\nqdb\nqdb\nqdb\nqdb\n", 117)
+    if database_qualified != 0
+        return database_qualified
+    database_qualified_case = assert_query_output(&d"SELECT pg_catalog.CURRENT_DATABASE() FROM sensors LIMIT 1", &d"pg_catalog.CURRENT_DATABASE()\nqdb\n", 118)
+    if database_qualified_case != 0
+        return database_qualified_case
+    database_alias = assert_query_output(&d"SELECT pg_catalog.current_database() AS db FROM sensors LIMIT 1", &d"db\nqdb\n", 121)
+    if database_alias != 0
+        return database_alias
+    database_argument_error = assert_query_error_contains(&d"SELECT current_database(note) FROM sensors", &d"wrong number of arguments for function `current_database`; expected: 0, provided: 1", 119)
+    if database_argument_error != 0
+        return database_argument_error
+    database_qualified_argument_error = assert_query_error_contains(&d"SELECT pg_catalog.current_database(1) AS db FROM sensors", &d"wrong number of arguments for function `pg_catalog.current_database`; expected: 0, provided: 1", 120)
+    if database_qualified_argument_error != 0
+        return database_qualified_argument_error
+    catalog_all = assert_query_output(&d"SELECT current_catalog() FROM sensors", &d"current_catalog()\nqdb\nqdb\nqdb\nqdb\n", 122)
+    if catalog_all != 0
+        return catalog_all
+    catalog_case = assert_query_output(&d"SELECT CURRENT_CATALOG() FROM sensors LIMIT 1", &d"CURRENT_CATALOG()\nqdb\n", 123)
+    if catalog_case != 0
+        return catalog_case
+    catalog_one = assert_query_output(&d"SELECT current_catalog() FROM sensors WHERE id = 1", &d"current_catalog()\nqdb\n", 134)
+    if catalog_one != 0
+        return catalog_one
+    catalog_none = assert_query_output(&d"SELECT current_catalog() FROM sensors WHERE id > 100", &d"current_catalog()\n", 135)
+    if catalog_none != 0
+        return catalog_none
+    catalog_limit_zero = assert_query_output(&d"SELECT current_catalog() FROM sensors LIMIT 0", &d"current_catalog()\n", 136)
+    if catalog_limit_zero != 0
+        return catalog_limit_zero
+    catalog_days = assert_query_output_at(&d"SELECT current_catalog() FROM days", &d"current_catalog()\nqdb\nqdb\nqdb\nqdb\n", 124, &d"tests/fixtures/h2")
+    if catalog_days != 0
+        return catalog_days
+    catalog_argument_error = assert_query_error_contains(&d"SELECT current_catalog(note) FROM sensors", &d"wrong number of arguments for function `current_catalog`; expected: 0, provided: 1", 125)
+    if catalog_argument_error != 0
+        return catalog_argument_error
+    current_user_all = assert_query_output(&d"SELECT current_user() FROM sensors", &d"current_user()\nadmin\nadmin\nadmin\nadmin\n", 126)
+    if current_user_all != 0
+        return current_user_all
+    current_user_case = assert_query_output(&d"SELECT CURRENT_USER() FROM sensors LIMIT 1", &d"CURRENT_USER()\nadmin\n", 127)
+    if current_user_case != 0
+        return current_user_case
+    current_user_one = assert_query_output(&d"SELECT current_user() FROM sensors WHERE id = 1", &d"current_user()\nadmin\n", 137)
+    if current_user_one != 0
+        return current_user_one
+    current_user_none = assert_query_output(&d"SELECT current_user() FROM sensors WHERE id > 100", &d"current_user()\n", 138)
+    if current_user_none != 0
+        return current_user_none
+    current_user_limit_zero = assert_query_output(&d"SELECT current_user() FROM sensors LIMIT 0", &d"current_user()\n", 139)
+    if current_user_limit_zero != 0
+        return current_user_limit_zero
+    current_user_days = assert_query_output_at(&d"SELECT current_user() FROM days", &d"current_user()\nadmin\nadmin\nadmin\nadmin\n", 128, &d"tests/fixtures/h2")
+    if current_user_days != 0
+        return current_user_days
+    current_user_argument_error = assert_query_error_contains(&d"SELECT current_user(1) FROM sensors", &d"wrong number of arguments for function `current_user`; expected: 0, provided: 1", 129)
+    if current_user_argument_error != 0
+        return current_user_argument_error
+    session_user_all = assert_query_output(&d"SELECT session_user() FROM sensors", &d"session_user()\nadmin\nadmin\nadmin\nadmin\n", 130)
+    if session_user_all != 0
+        return session_user_all
+    session_user_case = assert_query_output(&d"SELECT SESSION_USER() FROM sensors LIMIT 1", &d"SESSION_USER()\nadmin\n", 131)
+    if session_user_case != 0
+        return session_user_case
+    session_user_one = assert_query_output(&d"SELECT session_user() FROM sensors WHERE id = 1", &d"session_user()\nadmin\n", 140)
+    if session_user_one != 0
+        return session_user_one
+    session_user_none = assert_query_output(&d"SELECT session_user() FROM sensors WHERE id > 100", &d"session_user()\n", 141)
+    if session_user_none != 0
+        return session_user_none
+    session_user_limit_zero = assert_query_output(&d"SELECT session_user() FROM sensors LIMIT 0", &d"session_user()\n", 142)
+    if session_user_limit_zero != 0
+        return session_user_limit_zero
+    session_user_days = assert_query_output_at(&d"SELECT session_user() FROM days", &d"session_user()\nadmin\nadmin\nadmin\nadmin\n", 132, &d"tests/fixtures/h2")
+    if session_user_days != 0
+        return session_user_days
+    session_user_argument_error = assert_query_error_contains(&d"SELECT session_user(note) FROM sensors", &d"wrong number of arguments for function `session_user`; expected: 0, provided: 1", 133)
+    if session_user_argument_error != 0
+        return session_user_argument_error
+    version_all = assert_query_output(&d"SELECT version() FROM sensors", &d"version()\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\n", 143)
+    if version_all != 0
+        return version_all
+    version_case = assert_query_output(&d"SELECT VERSION() FROM sensors LIMIT 1", &d"VERSION()\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\n", 144)
+    if version_case != 0
+        return version_case
+    version_one = assert_query_output(&d"SELECT version() FROM sensors WHERE id = 1", &d"version()\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\n", 150)
+    if version_one != 0
+        return version_one
+    version_empty = assert_query_output(&d"SELECT version() FROM sensors WHERE id > 100", &d"version()\n", 145)
+    if version_empty != 0
+        return version_empty
+    version_limit_zero = assert_query_output(&d"SELECT version() FROM sensors LIMIT 0", &d"version()\n", 151)
+    if version_limit_zero != 0
+        return version_limit_zero
+    version_days = assert_query_output_at(&d"SELECT version() FROM days", &d"version()\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\n", 146, &d"tests/fixtures/h2")
+    if version_days != 0
+        return version_days
+    version_qualified = assert_query_output(&d"SELECT pg_catalog.VERSION() FROM sensors LIMIT 1", &d"pg_catalog.VERSION()\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\n", 147)
+    if version_qualified != 0
+        return version_qualified
+    version_qualified_all = assert_query_output(&d"SELECT pg_catalog.version() FROM sensors", &d"pg_catalog.version()\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\nPostgreSQL 12.3, compiled by Visual C++ build 1914, 64-bit, QuestDB\n", 152)
+    if version_qualified_all != 0
+        return version_qualified_all
+    version_qualified_limit_zero = assert_query_output(&d"SELECT pg_catalog.version() FROM sensors LIMIT 0", &d"pg_catalog.version()\n", 153)
+    if version_qualified_limit_zero != 0
+        return version_qualified_limit_zero
+    version_argument_error = assert_query_error_contains(&d"SELECT version(1) FROM sensors", &d"wrong number of arguments for function `version`; expected: 0, provided: 1", 148)
+    if version_argument_error != 0
+        return version_argument_error
+    version_qualified_argument_error = assert_query_error_contains(&d"SELECT pg_catalog.version(1) FROM sensors", &d"wrong number of arguments for function `pg_catalog.version`; expected: 0, provided: 1", 149)
+    if version_qualified_argument_error != 0
+        return version_qualified_argument_error
+    recovery_all = assert_query_output(&d"SELECT pg_is_in_recovery() FROM sensors", &d"pg_is_in_recovery()\nfalse\nfalse\nfalse\nfalse\n", 154)
+    if recovery_all != 0
+        return recovery_all
+    recovery_case = assert_query_output(&d"SELECT PG_IS_IN_RECOVERY() FROM sensors LIMIT 1", &d"PG_IS_IN_RECOVERY()\nfalse\n", 155)
+    if recovery_case != 0
+        return recovery_case
+    recovery_none = assert_query_output(&d"SELECT pg_is_in_recovery() FROM sensors WHERE id > 100", &d"pg_is_in_recovery()\n", 156)
+    if recovery_none != 0
+        return recovery_none
+    recovery_limit_zero = assert_query_output(&d"SELECT pg_is_in_recovery() FROM sensors LIMIT 0", &d"pg_is_in_recovery()\n", 157)
+    if recovery_limit_zero != 0
+        return recovery_limit_zero
+    recovery_days = assert_query_output_at(&d"SELECT pg_is_in_recovery() FROM days", &d"pg_is_in_recovery()\nfalse\nfalse\nfalse\nfalse\n", 158, &d"tests/fixtures/h2")
+    if recovery_days != 0
+        return recovery_days
+    recovery_qualified = assert_query_output(&d"SELECT pg_catalog.pg_is_in_recovery() FROM sensors LIMIT 1", &d"pg_catalog.pg_is_in_recovery()\nfalse\n", 159)
+    if recovery_qualified != 0
+        return recovery_qualified
+    recovery_argument_error = assert_query_error_contains(&d"SELECT pg_is_in_recovery(note) FROM sensors", &d"wrong number of arguments for function `pg_is_in_recovery`; expected: 0, provided: 1", 160)
+    if recovery_argument_error != 0
+        return recovery_argument_error
+    recovery_qualified_argument_error = assert_query_error_contains(&d"SELECT pg_catalog.pg_is_in_recovery(1) FROM sensors", &d"wrong number of arguments for function `pg_catalog.pg_is_in_recovery`; expected: 0, provided: 1", 161)
+    if recovery_qualified_argument_error != 0
+        return recovery_qualified_argument_error
+    typeof_schema = assert_query_output(&d"SELECT typeof(pg_catalog.current_schema()) FROM sensors LIMIT 1", &d"typeof(pg_catalog.current_schema())\nSTRING\n", 162)
+    if typeof_schema != 0
+        return typeof_schema
+    typeof_database = assert_query_output(&d"SELECT typeof(pg_catalog.current_database()) FROM sensors LIMIT 1", &d"typeof(pg_catalog.current_database())\nSTRING\n", 163)
+    if typeof_database != 0
+        return typeof_database
+    typeof_version = assert_query_output(&d"SELECT typeof(pg_catalog.version()) FROM sensors LIMIT 1", &d"typeof(pg_catalog.version())\nSTRING\n", 164)
+    if typeof_version != 0
+        return typeof_version
+    typeof_recovery = assert_query_output(&d"SELECT typeof(pg_catalog.pg_is_in_recovery()) FROM sensors LIMIT 1", &d"typeof(pg_catalog.pg_is_in_recovery())\nBOOLEAN\n", 165)
+    if typeof_recovery != 0
+        return typeof_recovery
+    typeof_inner_argument_error = assert_query_error_contains(&d"SELECT typeof(pg_catalog.current_database(1)) FROM sensors", &d"wrong number of arguments for function `pg_catalog.current_database`; expected: 0, provided: 1", 166)
+    if typeof_inner_argument_error != 0
+        return typeof_inner_argument_error
+    typeof_id = assert_query_output(&d"SELECT typeof(id) FROM sensors", &d"typeof(id)\nLONG\nLONG\nLONG\nLONG\n", 167)
+    if typeof_id != 0
+        return typeof_id
+    typeof_reading = assert_query_output(&d"SELECT typeof(reading) FROM sensors", &d"typeof(reading)\nDOUBLE\nDOUBLE\nDOUBLE\nDOUBLE\n", 168)
+    if typeof_reading != 0
+        return typeof_reading
+    typeof_score = assert_query_output(&d"SELECT typeof(score) FROM sensors", &d"typeof(score)\nFLOAT\nFLOAT\nFLOAT\nFLOAT\n", 169)
+    if typeof_score != 0
+        return typeof_score
+    typeof_byte = assert_query_output(&d"SELECT typeof(b) FROM sensors", &d"typeof(b)\nBYTE\nBYTE\nBYTE\nBYTE\n", 170)
+    if typeof_byte != 0
+        return typeof_byte
+    typeof_short = assert_query_output(&d"SELECT typeof(code) FROM sensors", &d"typeof(code)\nSHORT\nSHORT\nSHORT\nSHORT\n", 171)
+    if typeof_short != 0
+        return typeof_short
+    typeof_int = assert_query_output(&d"SELECT typeof(flags) FROM sensors", &d"typeof(flags)\nINT\nINT\nINT\nINT\n", 172)
+    if typeof_int != 0
+        return typeof_int
+    typeof_timestamp = assert_query_output(&d"SELECT typeof(ts) FROM sensors", &d"typeof(ts)\nTIMESTAMP\nTIMESTAMP\nTIMESTAMP\nTIMESTAMP\n", 173)
+    if typeof_timestamp != 0
+        return typeof_timestamp
+    typeof_date = assert_query_output(&d"SELECT typeof(day) FROM sensors", &d"typeof(day)\nDATE\nDATE\nDATE\nDATE\n", 174)
+    if typeof_date != 0
+        return typeof_date
+    typeof_boolean = assert_query_output(&d"SELECT typeof(ok) FROM sensors", &d"typeof(ok)\nBOOLEAN\nBOOLEAN\nBOOLEAN\nBOOLEAN\n", 175)
+    if typeof_boolean != 0
+        return typeof_boolean
+    typeof_string = assert_query_output(&d"SELECT typeof(note) FROM sensors", &d"typeof(note)\nSTRING\nSTRING\nSTRING\nSTRING\n", 176)
+    if typeof_string != 0
+        return typeof_string
+    typeof_symbol = assert_query_output(&d"SELECT typeof(location) FROM sensors", &d"typeof(location)\nSYMBOL\nSYMBOL\nSYMBOL\nSYMBOL\n", 177)
+    if typeof_symbol != 0
+        return typeof_symbol
+    typeof_varchar = assert_query_output(&d"SELECT typeof(tag) FROM sensors", &d"typeof(tag)\nVARCHAR\nVARCHAR\nVARCHAR\nVARCHAR\n", 178)
+    if typeof_varchar != 0
+        return typeof_varchar
+    typeof_char = assert_query_output(&d"SELECT typeof(ch) FROM sensors", &d"typeof(ch)\nCHAR\nCHAR\nCHAR\nCHAR\n", 179)
+    if typeof_char != 0
+        return typeof_char
+    typeof_int_literal = assert_query_output(&d"SELECT typeof(1) FROM sensors LIMIT 1", &d"typeof(1)\nINT\n", 184)
+    if typeof_int_literal != 0
+        return typeof_int_literal
+    typeof_int_max_literal = assert_query_output(&d"SELECT typeof(2147483647) FROM sensors LIMIT 1", &d"typeof(2147483647)\nINT\n", 185)
+    if typeof_int_max_literal != 0
+        return typeof_int_max_literal
+    typeof_long_literal = assert_query_output(&d"SELECT typeof(2147483648) FROM sensors LIMIT 1", &d"typeof(2147483648)\nLONG\n", 186)
+    if typeof_long_literal != 0
+        return typeof_long_literal
+    typeof_double_literal = assert_query_output(&d"SELECT typeof(1.5) FROM sensors LIMIT 1", &d"typeof(1.5)\nDOUBLE\n", 187)
+    if typeof_double_literal != 0
+        return typeof_double_literal
+    typeof_null_literal = assert_query_output(&d"SELECT typeof(null) FROM sensors LIMIT 1", &d"typeof(null)\nNULL\n", 188)
+    if typeof_null_literal != 0
+        return typeof_null_literal
+    typeof_boolean_literal = assert_query_output(&d"SELECT typeof(true) FROM sensors LIMIT 1", &d"typeof(true)\nBOOLEAN\n", 195)
+    if typeof_boolean_literal != 0
+        return typeof_boolean_literal
+    typeof_char_literal = assert_query_output(&d"SELECT typeof('A') FROM sensors LIMIT 1", &d"typeof('A')\nCHAR\n", 189)
+    if typeof_char_literal != 0
+        return typeof_char_literal
+    typeof_unicode_char_literal = assert_query_output(&d"SELECT typeof('β') FROM sensors LIMIT 1", &d"typeof('β')\nCHAR\n", 190)
+    if typeof_unicode_char_literal != 0
+        return typeof_unicode_char_literal
+    typeof_string_literal = assert_query_output(&d"SELECT typeof('ab') FROM sensors LIMIT 1", &d"typeof('ab')\nSTRING\n", 191)
+    if typeof_string_literal != 0
+        return typeof_string_literal
+    typeof_empty_literal = assert_query_output(&d"SELECT typeof('') FROM sensors LIMIT 1", &d"typeof('')\nSTRING\n", 192)
+    if typeof_empty_literal != 0
+        return typeof_empty_literal
+    typeof_days_id = assert_query_output_at(&d"SELECT typeof(id) FROM days", &d"typeof(id)\nLONG\nLONG\nLONG\nLONG\n", 180, &d"tests/fixtures/h2")
+    if typeof_days_id != 0
+        return typeof_days_id
+    typeof_filtered_id = assert_query_output(&d"SELECT typeof(id) FROM sensors WHERE id = 1", &d"typeof(id)\nLONG\n", 182)
+    if typeof_filtered_id != 0
+        return typeof_filtered_id
+    typeof_ordered_id = assert_query_output(&d"SELECT typeof(id) FROM sensors ORDER BY typeof(id)", &d"typeof(id)\nLONG\nLONG\nLONG\nLONG\n", 196)
+    if typeof_ordered_id != 0
+        return typeof_ordered_id
+    typeof_limit_zero = assert_query_output(&d"SELECT typeof(id) FROM sensors LIMIT 0", &d"typeof(id)\n", 183)
+    if typeof_limit_zero != 0
+        return typeof_limit_zero
+    typeof_missing = assert_query_error(&d"SELECT typeof(missing) FROM sensors", 181)
+    if typeof_missing != 0
+        return typeof_missing
+    typeof_no_argument = assert_query_error_contains(&d"SELECT typeof() FROM sensors", &d"exactly one argument expected", 193)
+    if typeof_no_argument != 0
+        return typeof_no_argument
+    typeof_many_arguments = assert_query_error_contains(&d"SELECT typeof(1, 2) FROM sensors", &d"exactly one argument expected", 194)
+    if typeof_many_arguments != 0
+        return typeof_many_arguments
+    nanos_ts = assert_query_output(&d"SELECT nanos(ts) FROM sensors", &d"nanos(ts)\n0\n0\n0\n0\n", 82)
+    if nanos_ts != 0
+        return nanos_ts
+    nanos_day = assert_query_output(&d"SELECT nanos(day) FROM sensors", &d"nanos(day)\n0\nNULL\n0\n0\n", 83)
+    if nanos_day != 0
+        return nanos_day
+    nanos_id = assert_query_output(&d"SELECT NANOS(id) FROM sensors", &d"NANOS(id)\n0\n0\nNULL\n0\n", 84)
+    if nanos_id != 0
+        return nanos_id
+    nanos_flags = assert_query_output(&d"SELECT nanos(flags) FROM sensors", &d"nanos(flags)\n0\nNULL\n0\n0\n", 85)
+    if nanos_flags != 0
+        return nanos_flags
+    nanos_alias_filter = assert_query_output(&d"SELECT nanos(ts) AS ns FROM sensors WHERE id = 1", &d"ns\n0\n", 97)
+    if nanos_alias_filter != 0
+        return nanos_alias_filter
+    nanos_empty_filter = assert_query_output(&d"SELECT nanos(ts) FROM sensors WHERE id > 100", &d"nanos(ts)\n", 98)
+    if nanos_empty_filter != 0
+        return nanos_empty_filter
+    nanos_days = assert_query_output_at(&d"SELECT nanos(ts) FROM days", &d"nanos(ts)\n0\n0\n0\n0\n", 86, &d"tests/fixtures/h2")
+    if nanos_days != 0
+        return nanos_days
+    nanos_days_id = assert_query_output_at(&d"SELECT nanos(id) FROM days", &d"nanos(id)\n0\n0\n0\nNULL\n", 87, &d"tests/fixtures/h2")
+    if nanos_days_id != 0
+        return nanos_days_id
+    nanos_literal = assert_query_output(&d"SELECT nanos(123) FROM sensors LIMIT 1", &d"nanos(123)\n0\n", 89)
+    if nanos_literal != 0
+        return nanos_literal
+    nanos_null_literal = assert_query_output(&d"SELECT nanos(null) FROM sensors LIMIT 1", &d"nanos(null)\nNULL\n", 90)
+    if nanos_null_literal != 0
+        return nanos_null_literal
+    nanos_timestamp_literal = assert_query_output(&d"SELECT nanos('2020-01-02T03:04:05.000000Z') FROM sensors LIMIT 1", &d"nanos('2020-01-02T03:04:05.000000Z')\n0\n", 91)
+    if nanos_timestamp_literal != 0
+        return nanos_timestamp_literal
+    nanos_type_error = assert_query_error_contains(&d"SELECT nanos(ok) FROM sensors", &d"argument type mismatch for function `nanos` at #1 expected: TIMESTAMP, actual: BOOLEAN", 88)
+    if nanos_type_error != 0
+        return nanos_type_error
+    nanos_text_error = assert_query_error_contains(&d"SELECT nanos(note) FROM sensors", &d"inconvertible value: `alpha` [STRING -> TIMESTAMP_NS]", 92)
+    if nanos_text_error != 0
+        return nanos_text_error
+    nanos_symbol_error = assert_query_error_contains(&d"SELECT nanos(location) FROM sensors", &d"inconvertible value: `madrid` [SYMBOL -> TIMESTAMP_NS]", 95)
+    if nanos_symbol_error != 0
+        return nanos_symbol_error
+    nanos_invalid_date = assert_query_error_contains(&d"SELECT nanos('bad-date') FROM sensors LIMIT 1", &d"Invalid date [str=bad-date]", 96)
+    if nanos_invalid_date != 0
+        return nanos_invalid_date
+    nanos_empty_error = assert_query_parse_error(&d"SELECT nanos() FROM sensors", 93)
+    if nanos_empty_error != 0
+        return nanos_empty_error
+    nanos_extra_args = assert_query_parse_error_contains(&d"SELECT nanos(ts, 1) FROM sensors", &d"wrong number of arguments for function `nanos`; expected: 1, provided: 2", 99)
+    if nanos_extra_args != 0
+        return nanos_extra_args
+    nanos_float_error = assert_query_error_contains(&d"SELECT nanos(1.5) FROM sensors LIMIT 1", &d"argument type mismatch for function `nanos` at #1 expected: TIMESTAMP, actual: DOUBLE", 94)
+    if nanos_float_error != 0
+        return nanos_float_error
+    pretty_id = assert_query_output(&d"SELECT size_pretty(id) FROM sensors", &d"size_pretty(id)\n1.0 B\n2.0 B\nNULL\n-0.0 EiB\n", 63)
+    if pretty_id != 0
+        return pretty_id
+    pretty_int = assert_query_output(&d"SELECT size_pretty(flags) FROM sensors", &d"size_pretty(flags)\n10.0 B\nNULL\n0.0 B\n42.0 B\n", 64)
+    if pretty_int != 0
+        return pretty_int
+    pretty_byte = assert_query_output(&d"SELECT size_pretty(b) FROM sensors", &d"size_pretty(b)\n3.0 B\n0.0 B\n-0.0 EiB\n1.0 B\n", 65)
+    if pretty_byte != 0
+        return pretty_byte
+    pretty_alias = assert_query_output(&d"SELECT SIZE_PRETTY(code) AS pretty FROM sensors", &d"pretty\n7.0 B\n0.0 B\n-0.0 EiB\n1.0 B\n", 66)
+    if pretty_alias != 0
+        return pretty_alias
+    pretty_days = assert_query_output_at(&d"SELECT size_pretty(id) FROM days ORDER BY ts", &d"size_pretty(id)\n1.0 B\n2.0 B\n3.0 B\nNULL\n", 67, &d"tests/fixtures/h2")
+    if pretty_days != 0
+        return pretty_days
+    pretty_zero_literal = assert_query_output(&d"SELECT size_pretty(0) FROM sensors LIMIT 1", &d"size_pretty(0)\n0.0 B\n", 76)
+    if pretty_zero_literal != 0
+        return pretty_zero_literal
+    pretty_kib_literal = assert_query_output(&d"SELECT size_pretty(1024) FROM sensors LIMIT 1", &d"size_pretty(1024)\n1.0 KiB\n", 77)
+    if pretty_kib_literal != 0
+        return pretty_kib_literal
+    pretty_round_literal = assert_query_output(&d"SELECT size_pretty(1500) FROM sensors LIMIT 1", &d"size_pretty(1500)\n1.5 KiB\n", 78)
+    if pretty_round_literal != 0
+        return pretty_round_literal
+    pretty_negative_literal = assert_query_output(&d"SELECT size_pretty(-1024) FROM sensors LIMIT 1", &d"size_pretty(-(1024))\n-0.0 EiB\n", 79)
+    if pretty_negative_literal != 0
+        return pretty_negative_literal
+    pretty_null_literal = assert_query_output(&d"SELECT size_pretty(null) FROM sensors LIMIT 1", &d"size_pretty(null)\nNULL\n", 80)
+    if pretty_null_literal != 0
+        return pretty_null_literal
+    pretty_type_error = assert_query_error_contains(&d"SELECT size_pretty(note) FROM sensors", &d"argument type mismatch for function `size_pretty` at #1 expected: LONG, actual: STRING", 68)
+    if pretty_type_error != 0
+        return pretty_type_error
+    pretty_literal_type_error = assert_query_error_contains(&d"SELECT size_pretty(1.5) FROM sensors LIMIT 1", &d"argument type mismatch for function `size_pretty` at #1 expected: LONG, actual: DOUBLE", 81)
+    if pretty_literal_type_error != 0
+        return pretty_literal_type_error
+    pretty_edges = check_size_pretty_edges()
+    if pretty_edges != 0
+        return pretty_edges
+    bitnot_id = assert_query_output(&d"SELECT ~id FROM sensors", &d"~(id)\n-2\n-3\nNULL\n0\n", 46)
+    if bitnot_id != 0
+        return bitnot_id
+    bitnot_byte = assert_query_output(&d"SELECT ~b FROM sensors", &d"~(b)\n-4\n-1\n127\n-2\n", 47)
+    if bitnot_byte != 0
+        return bitnot_byte
+    bitnot_short = assert_query_output(&d"SELECT ~code FROM sensors", &d"~(code)\n-8\n-1\n32767\n-2\n", 48)
+    if bitnot_short != 0
+        return bitnot_short
+    bitnot_day = assert_query_output(&d"SELECT ~day FROM sensors", &d"~(day)\n-1577923200001\nNULL\n-1\n-1592224200001\n", 49)
+    if bitnot_day != 0
+        return bitnot_day
+    bitnot_timestamp = assert_query_output(&d"SELECT ~ts FROM sensors", &d"~(ts)\n-1577934245000001\n-1577934246000001\n-1577934247000001\n-1577934248000001\n", 50)
+    if bitnot_timestamp != 0
+        return bitnot_timestamp
+    bitnot_days = assert_query_output_at(&d"SELECT ~id FROM days", &d"~(id)\n-2\n-3\n-4\nNULL\n", 51, &d"tests/fixtures/h2")
+    if bitnot_days != 0
+        return bitnot_days
+    bitnot_symbol = assert_query_output(&d"SELECT ~location FROM sensors", &d"~(location)\n-1\nNULL\n-1\n-2\n", 54)
+    if bitnot_symbol != 0
+        return bitnot_symbol
+    bitnot_type_error = assert_query_error_contains(&d"SELECT ~ok FROM sensors", &d"there is no matching operator `~` with the argument type: BOOLEAN", 52)
+    if bitnot_type_error != 0
+        return bitnot_type_error
+    bitnot_float_type_error = assert_query_error_contains(&d"SELECT ~reading FROM sensors", &d"there is no matching operator `~` with the argument type: DOUBLE", 57)
+    if bitnot_float_type_error != 0
+        return bitnot_float_type_error
+    bitnot_text_error = assert_query_error_contains(&d"SELECT ~note FROM sensors", &d"inconvertible value: `alpha` [STRING -> LONG]", 55)
+    if bitnot_text_error != 0
+        return bitnot_text_error
+    bitnot_char_error = assert_query_error_contains(&d"SELECT ~ch FROM sensors", &d"inconvertible value: A [CHAR -> INT]", 56)
+    if bitnot_char_error != 0
+        return bitnot_char_error
+    neg_id = assert_query_output(&d"SELECT -id FROM sensors", &d"-(id)\n-1\n-2\nNULL\n1\n", 38)
+    if neg_id != 0
+        return neg_id
+    neg_byte = assert_query_output(&d"SELECT -b FROM sensors", &d"-(b)\n-3\n0\n-128\n-1\n", 39)
+    if neg_byte != 0
+        return neg_byte
+    neg_short = assert_query_output(&d"SELECT -code FROM sensors", &d"-(code)\n-7\n0\n-32768\n-1\n", 40)
+    if neg_short != 0
+        return neg_short
+    neg_int = assert_query_output(&d"SELECT -flags FROM sensors", &d"-(flags)\n-10\nNULL\n0\n-42\n", 41)
+    if neg_int != 0
+        return neg_int
+    neg_double = assert_query_output(&d"SELECT -reading FROM sensors", &d"-(reading)\n-1.5\nNULL\n-0.0\n0.0\n", 42)
+    if neg_double != 0
+        return neg_double
+    neg_float = assert_query_output(&d"SELECT -score FROM sensors", &d"-(score)\n-1.25\nNULL\n-0.0\n1.5\n", 43)
+    if neg_float != 0
+        return neg_float
+    neg_text_error = assert_query_error_contains(&d"SELECT -note FROM sensors", &d"inconvertible value: `alpha` [STRING -> DOUBLE]", 62)
+    if neg_text_error != 0
+        return neg_text_error
+    neg_text_cases = check_text_negation()
+    if neg_text_cases != 0
+        return neg_text_cases
+    neg_days = assert_query_output_at(&d"SELECT -id FROM days", &d"-(id)\n-1\n-2\n-3\nNULL\n", 44, &d"tests/fixtures/h2")
+    if neg_days != 0
+        return neg_days
+    neg_type_error = assert_query_error(&d"SELECT -ok FROM sensors", 45)
+    if neg_type_error != 0
+        return neg_type_error
+    abs_id = assert_query_output(&d"SELECT abs(id) FROM sensors", &d"abs(id)\n1\n2\nNULL\n1\n", 28)
+    if abs_id != 0
+        return abs_id
+    abs_byte = assert_query_output(&d"SELECT abs(b) FROM sensors", &d"abs(b)\n3\n0\n128\n1\n", 29)
+    if abs_byte != 0
+        return abs_byte
+    abs_short = assert_query_output(&d"SELECT abs(code) FROM sensors", &d"abs(code)\n7\n0\n-32768\n1\n", 30)
+    if abs_short != 0
+        return abs_short
+    abs_int = assert_query_output(&d"SELECT abs(flags) FROM sensors", &d"abs(flags)\n10\nNULL\n0\n42\n", 31)
+    if abs_int != 0
+        return abs_int
+    abs_double = assert_query_output(&d"SELECT abs(reading) FROM sensors", &d"abs(reading)\n1.5\nNULL\n0.0\n0.0\n", 32)
+    if abs_double != 0
+        return abs_double
+    abs_float = assert_query_output(&d"SELECT ABS(score) AS magnitude FROM sensors", &d"magnitude\n1.25\nNULL\n0.0\n1.5\n", 33)
+    if abs_float != 0
+        return abs_float
+    abs_days = assert_query_output_at(&d"SELECT abs(id) FROM days ORDER BY ts", &d"abs(id)\n1\n2\n3\nNULL\n", 37, &d"tests/fixtures/h2")
+    if abs_days != 0
+        return abs_days
+    abs_type_error = assert_query_error(&d"SELECT abs(ok) FROM sensors", 34)
+    if abs_type_error != 0
+        return abs_type_error
+    abs_cast_error = assert_query_parse_error(&d"SELECT abs(id)::long FROM sensors", 35)
+    if abs_cast_error != 0
+        return abs_cast_error
+    abs_arithmetic_error = assert_query_parse_error(&d"SELECT abs(id) + 1 FROM sensors", 36)
+    if abs_arithmetic_error != 0
+        return abs_arithmetic_error
+    boolean_cast = assert_query_output(&d"SELECT id::boolean FROM sensors", &d"id::boolean\ntrue\ntrue\nfalse\ntrue\n", 19)
+    if boolean_cast != 0
+        return boolean_cast
+    boolean_upper = assert_query_output(&d"SELECT ok::BOOLEAN FROM sensors", &d"ok::BOOLEAN\ntrue\nfalse\ntrue\nfalse\n", 18)
+    if boolean_upper != 0
+        return boolean_upper
+    boolean_flags = assert_query_output(&d"SELECT flags::boolean FROM sensors", &d"flags::boolean\ntrue\nfalse\nfalse\ntrue\n", 17)
+    if boolean_flags != 0
+        return boolean_flags
+    boolean_text = assert_query_output(&d"SELECT note::boolean AS parsed FROM sensors ORDER BY id", &d"parsed\nfalse\nfalse\nfalse\nfalse\n", 16)
+    if boolean_text != 0
+        return boolean_text
+    boolean_empty = assert_query_output(&d"SELECT id::boolean FROM sensors WHERE id > 100", &d"id::boolean\n", 15)
+    if boolean_empty != 0
+        return boolean_empty
+    boolean_day = assert_query_output_at(&d"SELECT id::boolean FROM days", &d"id::boolean\ntrue\ntrue\ntrue\nfalse\n", 14, &d"tests/fixtures/h2")
+    if boolean_day != 0
+        return boolean_day
+    long_days = assert_query_output_at(&d"SELECT id::long FROM days", &d"id::long\n1\n2\n3\nNULL\n", 24, &d"tests/fixtures/h2")
+    if long_days != 0
+        return long_days
+    int_days = assert_query_output_at(&d"SELECT id::int FROM days", &d"id::int\n1\n2\n3\nNULL\n", 25, &d"tests/fixtures/h2")
+    if int_days != 0
+        return int_days
+    double_days = assert_query_output_at(&d"SELECT id::double FROM days", &d"id::double\n1.0\n2.0\n3.0\nNULL\n", 26, &d"tests/fixtures/h2")
+    if double_days != 0
+        return double_days
+    float_days = assert_query_output_at(&d"SELECT id::float FROM days", &d"id::DOUBLE\n1.0\n2.0\n3.0\nNULL\n", 27, &d"tests/fixtures/h2")
+    if float_days != 0
+        return float_days
+    column_lt = assert_query_output(&d"SELECT id < flags FROM sensors", &d"id < flags\ntrue\nfalse\nfalse\ntrue\n", 13)
+    if column_lt != 0
+        return column_lt
+    column_gt = assert_query_output(&d"SELECT flags > id FROM sensors", &d"flags > id\ntrue\nfalse\nfalse\ntrue\n", 12)
+    if column_gt != 0
+        return column_gt
+    column_lte = assert_query_output(&d"SELECT id <= flags FROM sensors", &d"id <= flags\ntrue\nfalse\nfalse\ntrue\n", 11)
+    if column_lte != 0
+        return column_lte
+    column_gte_nulls = assert_query_output(&d"SELECT id >= id FROM sensors", &d"id >= id\ntrue\ntrue\ntrue\ntrue\n", 10)
+    if column_gte_nulls != 0
+        return column_gte_nulls
+    text_lte = assert_query_output(&d"SELECT note <= note FROM sensors", &d"note <= note\ntrue\ntrue\ntrue\ntrue\n", 9)
+    if text_lte != 0
+        return text_lte
+    day_lt = assert_query_output_at(&d"SELECT id < id FROM days", &d"id < id\nfalse\nfalse\nfalse\nfalse\n", 8, &d"tests/fixtures/h2")
+    if day_lt != 0
+        return day_lt
+    missing_compare = assert_query_error(&d"SELECT id <= missing FROM sensors", 7)
+    if missing_compare != 0
+        return missing_compare
+    incompatible_compare = assert_query_error(&d"SELECT id < ok FROM sensors", 6)
+    if incompatible_compare != 0
+        return incompatible_compare
+    temporal_casts = check_temporal_cast_projections()
+    if temporal_casts != 0
+        return temporal_casts
+    narrow_casts = check_narrow_cast_projections()
+    if narrow_casts != 0
+        return narrow_casts
     null_filter = assert_query_output(&d"SELECT id FROM sensors WHERE id = NULL", &d"id\nNULL\n", 20)
     if null_filter != 0
         null_filter
@@ -128,6 +982,236 @@ fn check_query_surface() -> Int ! io, alloc
 
 fn check_in_lists() -> Int ! io, alloc
     two_values = assert_query_output(&d"SELECT id FROM sensors WHERE id IN (1,2)", &d"id\n1\n2\n", 50)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT location FROM sensors)", &d"id\n1\n2\nNULL\n-1\n", 455)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location NOT IN (SELECT location FROM sensors)", &d"id\n", 456)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT location FROM sensors WHERE location = 'madrid') ORDER BY ts", &d"id\n1\nNULL\n", 459)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location NOT IN (SELECT location FROM sensors WHERE location = 'madrid') ORDER BY ts", &d"id\n2\n-1\n", 460)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location NOT IN (SELECT location FROM sensors WHERE id = 99) ORDER BY ts", &d"id\n1\n2\nNULL\n-1\n", 461)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT location FROM sensors WHERE location IS NULL) ORDER BY ts", &d"id\n2\n", 462)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location NOT IN (SELECT location FROM sensors WHERE location IS NULL) ORDER BY ts", &d"id\n1\nNULL\n-1\n", 463)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT location FROM sensors WHERE location = 'madrid' AND id = 1)", &d"id\n1\n", 466)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT location FROM sensors WHERE location = 'madrid' OR location = '東京')", &d"id\n1\nNULL\n-1\n", 467)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT location FROM sensors WHERE location = 'madrid' OR (location = '東京' AND id = 99))", &d"id\n1\nNULL\n", 468)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT lower(location) FROM sensors WHERE location = 'madrid')", &d"id\n1\nNULL\n", 469)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT lower(note) FROM sensors WHERE note = 'βeta')", &d"id\n-1\n", 470)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT upper(note) FROM sensors WHERE note = 'βeta')", &d"id\n", 471)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT upper(location) FROM sensors WHERE location = '東京')", &d"id\n-1\n", 472)
+    assert_query_output(&d"SELECT tag FROM sensors WHERE tag IN (SELECT lower(tag) FROM sensors WHERE tag = 'héllo')", &d"tag\nhéllo\n", 473)
+    assert_query_output(&d"SELECT tag FROM sensors WHERE tag IN (SELECT upper(tag) FROM sensors WHERE tag = 'héllo')", &d"tag\n", 474)
+    assert_query_output(&d"SELECT tag FROM sensors WHERE tag IN (SELECT left(tag, 1) FROM sensors WHERE tag = 'v1')", &d"tag\n", 475)
+    assert_query_output(&d"SELECT tag FROM sensors WHERE tag IN (SELECT right(tag, 1) FROM sensors WHERE tag = 'v1')", &d"tag\n", 476)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT right(location, 1) FROM sensors WHERE location = '東京')", &d"id\n", 477)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE location IN (SELECT left(location, 1.5) FROM sensors)", &d"requires an integer or NULL count", 478)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT left(note, b) FROM sensors)", &d"id\n2\nNULL\n", 479)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT left(note, location) FROM sensors)", &d"id\n2\nNULL\n", 480)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT right(note, location) FROM sensors)", &d"id\n2\nNULL\n", 481)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE note IN (SELECT left(note, ok) FROM sensors)", &d"there is no matching function `left`", 482)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT substring(note, 1, 5) FROM sensors WHERE note IS NOT NULL)", &d"id\n1\nNULL\n-1\n", 483)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT substring(note, 0, 0) FROM sensors)", &d"id\nNULL\n", 484)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE note IN (SELECT substring(note, 1, -1) FROM sensors)", &d"negative substring length is not allowed", 485)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE note IN (SELECT substring(note, id, 1) FROM sensors)", &d"there is no matching function `substring`", 486)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT substring(note, b, 1) FROM sensors)", &d"id\nNULL\n", 502)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE note IN (SELECT substring(note, 1, b) FROM sensors)", &d"negative substring length is not allowed", 503)
+    assert_query_output(&d"SELECT ts, location FROM sensors WHERE location IN (SELECT concat(location, '!') FROM sensors WHERE location = 'madrid') ORDER BY ts", &d"ts\tlocation\n", 487)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT concat('', location) FROM sensors)", &d"id\n1\n2\nNULL\n-1\n", 488)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT replace(note, 'ta', '') FROM sensors)", &d"id\n1\nNULL\n", 489)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT replace(note, 'β', 'B') FROM sensors)", &d"id\n1\nNULL\n", 490)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT replace(note, NULL, 'x') FROM sensors)", &d"id\n", 491)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT replace(note, 'ta', NULL) FROM sensors)", &d"id\n", 492)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT replace(note, location, 'x') FROM sensors)", &d"id\n1\nNULL\n-1\n", 493)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT replace(note, 'a', location) FROM sensors)", &d"id\nNULL\n", 494)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE note IN (SELECT replace(note, id, 'x') FROM sensors)", &d"there is no matching function `replace`", 495)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT nullif(note, 'alpha') FROM sensors)", &d"id\nNULL\n-1\n", 496)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT nullif(note, location) FROM sensors)", &d"id\n1\nNULL\n-1\n", 497)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE note IN (SELECT nullif(note, id) FROM sensors)", &d"there is no matching function `nullif`", 498)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT coalesce(location, 'fallback') FROM sensors)", &d"id\n1\nNULL\n-1\n", 499)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE note IN (SELECT coalesce(note, id) FROM sensors)", &d"there is no matching function `coalesce`", 500)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT coalesce(location, note) FROM sensors)", &d"id\n1\n2\nNULL\n-1\n", 501)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT trim(location) FROM sensors WHERE location = '東京')", &d"id\n-1\n", 504)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE location IN (SELECT trim(id) FROM sensors)", &d"there is no matching function `trim`", 505)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT ltrim(location) FROM sensors WHERE location = '東京')", &d"id\n-1\n", 506)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT rtrim(location) FROM sensors WHERE location = '東京')", &d"id\n-1\n", 507)
+    assert_query_output(&d"SELECT id FROM sensors WHERE flags IN (SELECT length(note) FROM sensors)", &d"id\nNULL\n", 508)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE flags IN (SELECT length(id) FROM sensors)", &d"there is no matching function `length`", 509)
+    assert_query_output(&d"SELECT id FROM sensors WHERE id IN (SELECT length_bytes(tag) FROM sensors)", &d"id\n-1\n", 510)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE id IN (SELECT length_bytes(location) FROM sensors)", &d"argument type mismatch for function `length_bytes` at #1 expected: VARCHAR, actual: SYMBOL", 511)
+    assert_query_output(&d"SELECT id FROM sensors WHERE id IN (SELECT abs(id) FROM sensors WHERE id IS NOT NULL)", &d"id\n1\n2\n", 512)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE id IN (SELECT abs(ok) FROM sensors)", &d"there is no matching function `abs`", 513)
+    assert_query_output(&d"SELECT id FROM sensors WHERE location IN (SELECT size_pretty(id) FROM sensors)", &d"id\n", 514)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE location IN (SELECT size_pretty(note) FROM sensors)", &d"argument type mismatch for function `size_pretty` at #1 expected: LONG, actual: STRING", 515)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE ok IN (SELECT starts_with(note, 'a') FROM sensors WHERE note = 'alpha')", &d"there is no matching operator `in` with the argument types: BOOLEAN in BOOLEAN", 516)
+    assert_query_output(&d"SELECT starts_with(note, 'a') FROM sensors", &d"starts_with(note, 'a')\ntrue\nfalse\nfalse\nfalse\n", 532)
+    assert_query_output(&d"SELECT starts_with(note, 'β') FROM sensors", &d"starts_with(note, 'β')\nfalse\nfalse\nfalse\ntrue\n", 533)
+    assert_query_output(&d"SELECT starts_with(note, null) FROM sensors", &d"starts_with(note, null)\nfalse\nfalse\nfalse\nfalse\n", 534)
+    assert_query_output(&d"SELECT starts_with(tag, tag) FROM sensors", &d"starts_with(tag, tag)\ntrue\nfalse\ntrue\ntrue\n", 535)
+    assert_query_output(&d"SELECT starts_with('alpha', 'alp') FROM sensors LIMIT 1", &d"starts_with('alpha', 'alp')\ntrue\n", 538)
+    assert_query_output(&d"SELECT starts_with('alpha', 'alphaextra') FROM sensors LIMIT 1", &d"starts_with('alpha', 'alphaextra')\nfalse\n", 539)
+    assert_query_output(&d"SELECT starts_with('Alpha', 'a') FROM sensors LIMIT 1", &d"starts_with('Alpha', 'a')\nfalse\n", 540)
+    assert_query_output(&d"SELECT starts_with(null, 'a') FROM sensors LIMIT 1", &d"starts_with(null, 'a')\nfalse\n", 541)
+    assert_query_output(&d"SELECT starts_with(note, '') FROM sensors", &d"starts_with(note, '')\ntrue\nfalse\ntrue\ntrue\n", 542)
+    assert_query_output(&d"SELECT STARTS_WITH(NOTE, 'a') FROM sensors", &d"STARTS_WITH(NOTE, 'a')\ntrue\nfalse\nfalse\nfalse\n", 543)
+    assert_query_output(&d"SELECT starts_with(ch, 'A') FROM sensors", &d"starts_with(ch, 'A')\ntrue\nfalse\nfalse\nfalse\n", 544)
+    assert_query_output(&d"SELECT starts_with(tag, '0') FROM sensors", &d"starts_with(tag, '0')\nfalse\nfalse\nfalse\ntrue\n", 545)
+    assert_query_output(&d"SELECT starts_with(location, '東') FROM sensors", &d"starts_with(location, '東')\nfalse\nfalse\nfalse\ntrue\n", 546)
+    assert_query_output(&d"SELECT starts_with(note, 'a') FROM sensors LIMIT 0", &d"starts_with(note, 'a')\n", 547)
+    assert_query_output(&d"SELECT starts_with(note, '') FROM sensors WHERE note = ''", &d"starts_with(note, '')\ntrue\n", 548)
+    assert_query_output(&d"SELECT starts_with(s.note, 'a'), starts_with(s.note, '') FROM sensors AS s", &d"starts_with(s.note, 'a')\tstarts_with(s.note, '')\ntrue\ttrue\nfalse\tfalse\nfalse\ttrue\nfalse\ttrue\n", 555)
+    assert_query_output(&d"SELECT starts_with(note, 'a') FROM sensors ORDER BY starts_with(note, 'a')", &d"starts_with(note, 'a')\nfalse\nfalse\nfalse\ntrue\n", 553)
+    assert_query_output(&d"SELECT id, starts_with(note, 'a') FROM sensors ORDER BY starts_with(note, 'a')", &d"id\tstarts_with(note, 'a')\n2\tfalse\nNULL\tfalse\n-1\tfalse\n1\ttrue\n", 554)
+    assert_query_error_contains(&d"SELECT starts_with(note, id) FROM sensors", &d"there is no matching function `starts_with`", 536)
+    assert_query_parse_error_contains(&d"SELECT starts_with(note, 'a', 'b') FROM sensors", &d"wrong number of arguments for function `starts_with`; expected: 2, provided: 3", 537)
+    assert_query_parse_error_contains(&d"SELECT starts_with() FROM sensors", &d"function `starts_with` requires arguments", 549)
+    assert_query_error_contains(&d"SELECT starts_with(note) FROM sensors", &d"there is no matching function `starts_with` with the argument types: (STRING)", 550)
+    assert_query_error_contains(&d"SELECT starts_with(id, '1') FROM sensors", &d"there is no matching function `starts_with`", 551)
+    assert_query_error_contains(&d"SELECT starts_with(missing, 'a') FROM sensors", &d"Invalid column: missing", 552)
+    assert_query_output(&d"SELECT pi() FROM sensors LIMIT 1", &d"pi()\n3.141592653589793\n", 560)
+    assert_query_output(&d"SELECT pi() FROM sensors", &d"pi()\n3.141592653589793\n3.141592653589793\n3.141592653589793\n3.141592653589793\n", 561)
+    assert_query_output(&d"SELECT PI() FROM sensors LIMIT 1", &d"PI()\n3.141592653589793\n", 562)
+    assert_query_output(&d"SELECT id, pi() FROM sensors ORDER BY id", &d"id\tpi()\nNULL\t3.141592653589793\n-1\t3.141592653589793\n1\t3.141592653589793\n2\t3.141592653589793\n", 563)
+    assert_query_output(&d"SELECT pi() FROM sensors WHERE id = 1", &d"pi()\n3.141592653589793\n", 564)
+    assert_query_output(&d"SELECT pi() FROM sensors ORDER BY pi()", &d"pi()\n3.141592653589793\n3.141592653589793\n3.141592653589793\n3.141592653589793\n", 565)
+    assert_query_output(&d"SELECT pi() FROM sensors LIMIT 0", &d"pi()\n", 566)
+    assert_query_output_at(&d"SELECT pi() FROM days ORDER BY ts", &d"pi()\n3.141592653589793\n3.141592653589793\n3.141592653589793\n3.141592653589793\n", 567, &d"tests/fixtures/h2")
+    assert_query_error_contains(&d"SELECT pi(1) FROM sensors", &d"wrong number of arguments for function `pi`; expected: 0, provided: 1", 568)
+    assert_query_error_contains(&d"SELECT pi(id) FROM sensors", &d"wrong number of arguments for function `pi`; expected: 0, provided: 1", 569)
+    assert_query_error_contains(&d"SELECT pi(missing) FROM sensors", &d"wrong number of arguments for function `pi`; expected: 0, provided: 1", 570)
+    assert_query_output(&d"SELECT exp(id) FROM sensors", &d"exp(id)\n2.718281828459045\n7.38905609893065\nNULL\n0.36787944117144233\n", 571)
+    assert_query_output(&d"SELECT exp(reading) FROM sensors", &d"exp(reading)\n4.4816890703380645\nNULL\n1.0\n1.0\n", 572)
+    assert_query_output(&d"SELECT exp(flags) FROM sensors", &d"exp(flags)\n22026.465794806718\nNULL\n1.0\n1.739274941520501e+18\n", 573)
+    assert_query_error_contains(&d"SELECT exp(ok) FROM sensors", &d"argument type mismatch for function `exp` at #1 expected: DOUBLE, actual: BOOLEAN", 574)
+    assert_query_error_contains(&d"SELECT exp(note) FROM sensors", &d"argument type mismatch for function `exp` at #1 expected: DOUBLE, actual: STRING", 575)
+    assert_query_error_contains(&d"SELECT exp(missing) FROM sensors", &d"Invalid column: missing", 576)
+    assert_query_output(&d"SELECT exp(1) FROM sensors LIMIT 1", &d"exp(1)\n2.718281828459045\n", 577)
+    assert_query_output(&d"SELECT exp(0) FROM sensors LIMIT 1", &d"exp(0)\n1.0\n", 578)
+    assert_query_output(&d"SELECT exp(-1) FROM sensors LIMIT 1", &d"exp(-(1))\n0.36787944117144233\n", 579)
+    assert_query_output(&d"SELECT exp(-0.0) FROM sensors LIMIT 1", &d"exp(-(0.0))\n1.0\n", 580)
+    assert_query_output(&d"SELECT exp(1000) FROM sensors LIMIT 1", &d"exp(1000)\nNULL\n", 581)
+    assert_query_output(&d"SELECT exp(null) FROM sensors LIMIT 1", &d"exp(null)\nNULL\n", 582)
+    assert_query_parse_error_contains(&d"SELECT exp() FROM sensors", &d"function `exp` requires arguments: exp(DOUBLE)", 583)
+    assert_query_parse_error_contains(&d"SELECT exp(1, 2) FROM sensors", &d"wrong number of arguments for function `exp`; expected: 1, provided: 2", 584)
+    assert_query_output(&d"SELECT ln(id) FROM sensors", &d"ln(id)\n0.0\n0.6931471805599453\nNULL\nNULL\n", 585)
+    assert_query_output(&d"SELECT ln(reading) FROM sensors", &d"ln(reading)\n0.4054651081081644\nNULL\nNULL\nNULL\n", 586)
+    assert_query_output(&d"SELECT ln(flags) FROM sensors", &d"ln(flags)\n2.302585092994046\nNULL\nNULL\n3.7376696182833684\n", 587)
+    assert_query_output(&d"SELECT ln(1) FROM sensors LIMIT 1", &d"ln(1)\n0.0\n", 588)
+    assert_query_output(&d"SELECT ln(0) FROM sensors LIMIT 1", &d"ln(0)\nNULL\n", 589)
+    assert_query_output(&d"SELECT ln(-1) FROM sensors LIMIT 1", &d"ln(-(1))\nNULL\n", 590)
+    assert_query_output(&d"SELECT ln(null) FROM sensors LIMIT 1", &d"ln(null)\nNULL\n", 591)
+    assert_query_error_contains(&d"SELECT ln(ok) FROM sensors", &d"argument type mismatch for function `ln` at #1 expected: DOUBLE, actual: BOOLEAN", 592)
+    assert_query_error_contains(&d"SELECT ln(note) FROM sensors", &d"argument type mismatch for function `ln` at #1 expected: DOUBLE, actual: STRING", 593)
+    assert_query_error_contains(&d"SELECT ln(missing) FROM sensors", &d"Invalid column: missing", 594)
+    assert_query_parse_error_contains(&d"SELECT ln() FROM sensors", &d"function `ln` requires arguments: ln(DOUBLE)", 595)
+    assert_query_parse_error_contains(&d"SELECT ln(1, 2) FROM sensors", &d"wrong number of arguments for function `ln`; expected: 1, provided: 2", 596)
+    assert_query_output(&d"SELECT sin(id) FROM sensors", &d"sin(id)\n0.8414709848078965\n0.9092974268256817\nNULL\n-0.8414709848078965\n", 597)
+    assert_query_output(&d"SELECT sin(reading) FROM sensors", &d"sin(reading)\n0.9974949866040544\nNULL\n0.0\n-0.0\n", 598)
+    assert_query_output(&d"SELECT sin(0) FROM sensors LIMIT 1", &d"sin(0)\n0.0\n", 599)
+    assert_query_output(&d"SELECT sin(1) FROM sensors LIMIT 1", &d"sin(1)\n0.8414709848078965\n", 600)
+    assert_query_output(&d"SELECT sin(-1) FROM sensors LIMIT 1", &d"sin(-(1))\n-0.8414709848078965\n", 601)
+    assert_query_output(&d"SELECT sin(-0.0) FROM sensors LIMIT 1", &d"sin(-(0.0))\n-0.0\n", 602)
+    assert_query_output(&d"SELECT sin(null) FROM sensors LIMIT 1", &d"sin(null)\nNULL\n", 603)
+    assert_query_output(&d"SELECT sin(ts) FROM sensors LIMIT 1", &d"sin(ts)\n-0.8693605987817924\n", 604)
+    assert_query_output(&d"SELECT sin(day) FROM sensors LIMIT 1", &d"sin(day)\n0.6781901795396522\n", 605)
+    assert_query_error_contains(&d"SELECT sin(ok) FROM sensors", &d"argument type mismatch for function `sin` at #1 expected: DOUBLE, actual: BOOLEAN", 606)
+    assert_query_error_contains(&d"SELECT sin(missing) FROM sensors", &d"Invalid column: missing", 607)
+    assert_query_parse_error_contains(&d"SELECT sin() FROM sensors", &d"function `sin` requires arguments: sin(DOUBLE)", 608)
+    assert_query_parse_error_contains(&d"SELECT sin(1, 2) FROM sensors", &d"wrong number of arguments for function `sin`; expected: 1, provided: 2", 609)
+    assert_query_output(&d"SELECT cos(id) FROM sensors", &d"cos(id)\n0.5403023058681398\n-0.4161468365471424\nNULL\n0.5403023058681398\n", 610)
+    assert_query_output(&d"SELECT cos(reading) FROM sensors", &d"cos(reading)\n0.0707372016677029\nNULL\n1.0\n1.0\n", 611)
+    assert_query_output(&d"SELECT cos(0) FROM sensors LIMIT 1", &d"cos(0)\n1.0\n", 612)
+    assert_query_output(&d"SELECT cos(1) FROM sensors LIMIT 1", &d"cos(1)\n0.5403023058681398\n", 613)
+    assert_query_output(&d"SELECT cos(-1) FROM sensors LIMIT 1", &d"cos(-(1))\n0.5403023058681398\n", 614)
+    assert_query_output(&d"SELECT cos(-0.0) FROM sensors LIMIT 1", &d"cos(-(0.0))\n1.0\n", 615)
+    assert_query_output(&d"SELECT cos(null) FROM sensors LIMIT 1", &d"cos(null)\nNULL\n", 616)
+    assert_query_output(&d"SELECT cos(ts) FROM sensors LIMIT 1", &d"cos(ts)\n0.4941782565894248\n", 617)
+    assert_query_output(&d"SELECT cos(day) FROM sensors LIMIT 1", &d"cos(day)\n-0.7348864404627251\n", 618)
+    assert_query_error_contains(&d"SELECT cos(ok) FROM sensors", &d"argument type mismatch for function `cos` at #1 expected: DOUBLE, actual: BOOLEAN", 619)
+    assert_query_error_contains(&d"SELECT cos(missing) FROM sensors", &d"Invalid column: missing", 620)
+    assert_query_parse_error_contains(&d"SELECT cos() FROM sensors", &d"function `cos` requires arguments: cos(DOUBLE)", 621)
+    assert_query_parse_error_contains(&d"SELECT cos(1, 2) FROM sensors", &d"wrong number of arguments for function `cos`; expected: 1, provided: 2", 622)
+    assert_query_output(&d"SELECT sign(id) FROM sensors", &d"sign(id)\n1\n1\nNULL\n-1\n", 623)
+    assert_query_output(&d"SELECT sign(flags) FROM sensors", &d"sign(flags)\n1\nNULL\n0\n1\n", 624)
+    assert_query_output(&d"SELECT sign(b) FROM sensors", &d"sign(b)\n1\n0\n-1\n1\n", 625)
+    assert_query_output(&d"SELECT sign(code) FROM sensors", &d"sign(code)\n1\n0\n-1\n1\n", 626)
+    assert_query_output(&d"SELECT sign(reading) FROM sensors", &d"sign(reading)\n1.0\nNULL\n0.0\n0.0\n", 627)
+    assert_query_output(&d"SELECT sign(score) FROM sensors", &d"sign(score)\n1.0\nNULL\n0.0\n-1.0\n", 628)
+    assert_query_output(&d"SELECT sign(-1.5) FROM sensors LIMIT 1", &d"sign(-(1.5))\n-1.0\n", 629)
+    assert_query_output(&d"SELECT sign(-0.0) FROM sensors LIMIT 1", &d"sign(-(0.0))\n0.0\n", 630)
+    assert_query_output(&d"SELECT sign(0) FROM sensors LIMIT 1", &d"sign(0)\n0\n", 631)
+    assert_query_output(&d"SELECT sign(1) FROM sensors LIMIT 1", &d"sign(1)\n1\n", 632)
+    assert_query_output(&d"SELECT sign(3000000000) FROM sensors LIMIT 1", &d"sign(3000000000)\n1\n", 633)
+    assert_query_output(&d"SELECT sign(null) FROM sensors LIMIT 1", &d"sign(null)\n0\n", 634)
+    assert_query_error_contains(&d"SELECT sign(ok) FROM sensors", &d"there is no matching function `sign` with the argument types: (BOOLEAN)", 635)
+    assert_query_error_contains(&d"SELECT sign(missing) FROM sensors", &d"Invalid column: missing", 636)
+    assert_query_parse_error_contains(&d"SELECT sign() FROM sensors", &d"function `sign` requires arguments", 637)
+    assert_query_output(&d"SELECT sqrt(id) FROM sensors", &d"sqrt(id)\n1.0\n1.4142135623730951\nNULL\nNULL\n", 638)
+    assert_query_output(&d"SELECT sqrt(reading) FROM sensors", &d"sqrt(reading)\n1.224744871391589\nNULL\n0.0\n-0.0\n", 639)
+    assert_query_output(&d"SELECT sqrt(flags) FROM sensors", &d"sqrt(flags)\n3.1622776601683795\nNULL\n0.0\n6.48074069840786\n", 640)
+    assert_query_output(&d"SELECT sqrt(4) FROM sensors LIMIT 1", &d"sqrt(4)\n2.0\n", 641)
+    assert_query_output(&d"SELECT sqrt(-1) FROM sensors LIMIT 1", &d"sqrt(-(1))\nNULL\n", 642)
+    assert_query_output(&d"SELECT sqrt(null) FROM sensors LIMIT 1", &d"sqrt(null)\nNULL\n", 643)
+    assert_query_error_contains(&d"SELECT sqrt(ok) FROM sensors", &d"argument type mismatch for function `sqrt` at #1 expected: DOUBLE, actual: BOOLEAN", 644)
+    assert_query_error_contains(&d"SELECT sqrt(missing) FROM sensors", &d"Invalid column: missing", 645)
+    assert_query_parse_error_contains(&d"SELECT sqrt() FROM sensors", &d"function `sqrt` requires arguments: sqrt(DOUBLE)", 646)
+    assert_query_parse_error_contains(&d"SELECT sqrt(1, 2) FROM sensors", &d"wrong number of arguments for function `sqrt`; expected: 1, provided: 2", 647)
+    assert_query_output(&d"SELECT floor(id) FROM sensors", &d"floor(id)\n1.0\n2.0\nNULL\n-1.0\n", 648)
+    assert_query_output(&d"SELECT floor(reading) FROM sensors", &d"floor(reading)\n1.0\nNULL\n0.0\n-0.0\n", 649)
+    assert_query_output(&d"SELECT floor(flags) FROM sensors", &d"floor(flags)\n10.0\nNULL\n0.0\n42.0\n", 650)
+    assert_query_output(&d"SELECT floor(b) FROM sensors", &d"floor(b)\n3.0\n0.0\n-128.0\n1.0\n", 651)
+    assert_query_output(&d"SELECT floor(1.5) FROM sensors LIMIT 1", &d"floor(1.5)\n1.0\n", 652)
+    assert_query_output(&d"SELECT floor(-1.5) FROM sensors LIMIT 1", &d"floor(-(1.5))\n-2.0\n", 653)
+    assert_query_output(&d"SELECT floor(1) FROM sensors LIMIT 1", &d"floor(1)\n1.0\n", 654)
+    assert_query_output(&d"SELECT floor(3000000000) FROM sensors LIMIT 1", &d"floor(3000000000)\n3000000000.0\n", 655)
+    assert_query_output(&d"SELECT floor(null) FROM sensors LIMIT 1", &d"floor(null)\nNULL\n", 656)
+    assert_query_error_contains(&d"SELECT floor(ok) FROM sensors", &d"there is no matching function `floor` with the argument types: (BOOLEAN)", 657)
+    assert_query_error_contains(&d"SELECT floor(missing) FROM sensors", &d"Invalid column: missing", 658)
+    assert_query_parse_error_contains(&d"SELECT floor() FROM sensors", &d"function `floor` requires arguments", 659)
+    assert_query_output(&d"SELECT ceil(id) FROM sensors", &d"ceil(id)\n1.0\n2.0\nNULL\n-1.0\n", 660)
+    assert_query_output(&d"SELECT ceil(reading) FROM sensors", &d"ceil(reading)\n2.0\nNULL\n0.0\n-0.0\n", 661)
+    assert_query_output(&d"SELECT ceil(flags) FROM sensors", &d"ceil(flags)\n10.0\nNULL\n0.0\n42.0\n", 662)
+    assert_query_output(&d"SELECT ceil(b) FROM sensors", &d"ceil(b)\n3.0\n0.0\n-128.0\n1.0\n", 663)
+    assert_query_output(&d"SELECT ceil(1.5) FROM sensors LIMIT 1", &d"ceil(1.5)\n2.0\n", 664)
+    assert_query_output(&d"SELECT ceil(-1.5) FROM sensors LIMIT 1", &d"ceil(-(1.5))\n-1.0\n", 665)
+    assert_query_output(&d"SELECT ceil(1) FROM sensors LIMIT 1", &d"ceil(1)\n1.0\n", 666)
+    assert_query_output(&d"SELECT ceil(3000000000) FROM sensors LIMIT 1", &d"ceil(3000000000)\n3000000000.0\n", 667)
+    assert_query_output(&d"SELECT ceil(null) FROM sensors LIMIT 1", &d"ceil(null)\nNULL\n", 668)
+    assert_query_error_contains(&d"SELECT ceil(ok) FROM sensors", &d"there is no matching function `ceil` with the argument types: (BOOLEAN)", 669)
+    assert_query_error_contains(&d"SELECT ceil(missing) FROM sensors", &d"Invalid column: missing", 670)
+    assert_query_parse_error_contains(&d"SELECT ceil() FROM sensors", &d"function `ceil` requires arguments", 671)
+    assert_query_output(&d"SELECT ceiling(reading) FROM sensors", &d"ceiling(reading)\n2.0\nNULL\n0.0\n-0.0\n", 672)
+    assert_query_output(&d"SELECT ceiling(1.5) FROM sensors LIMIT 1", &d"ceiling(1.5)\n2.0\n", 673)
+    assert_query_error_contains(&d"SELECT ceiling(ok) FROM sensors", &d"there is no matching function `ceiling` with the argument types: (BOOLEAN)", 674)
+    assert_query_parse_error_contains(&d"SELECT ceiling() FROM sensors", &d"function `ceiling` requires arguments", 675)
+    assert_query_output(&d"SELECT floor('2.5'), ceil('2.5') FROM sensors LIMIT 1", &d"floor('2.5')\tceil('2.5')\n2.0\t3.0\n", 676)
+    assert_query_output(&d"SELECT floor('2'), ceil('2') FROM sensors LIMIT 1", &d"floor('2')\tceil('2')\n2.0\t2.0\n", 677)
+    assert_query_output(&d"SELECT floor('NaN'), ceil('NaN') FROM sensors LIMIT 1", &d"floor('NaN')\tceil('NaN')\nNULL\tNULL\n", 678)
+    assert_query_output(&d"SELECT ceil(note) FROM sensors LIMIT 0", &d"ceil(note)\n", 679)
+    assert_query_error_contains(&d"SELECT ceil(note) FROM sensors", &d"inconvertible value: `alpha` [STRING -> DOUBLE]", 680)
+    assert_query_error_contains(&d"SELECT ceil(tag) FROM sensors LIMIT 1", &d"inconvertible value: `v1` [VARCHAR -> DOUBLE]", 681)
+    assert_query_error_contains(&d"SELECT ceil('bad') FROM sensors LIMIT 1", &d"inconvertible value: `bad` [STRING -> DOUBLE]", 682)
+    assert_query_error_contains(&d"SELECT ceil('a') FROM sensors LIMIT 1", &d"inconvertible value: a [CHAR -> FLOAT]", 683)
+    assert_query_error_contains(&d"SELECT ceil(ch) FROM sensors", &d"inconvertible value: A [CHAR -> FLOAT]", 684)
+    assert_query_output(&d"SELECT id FROM sensors WHERE ceil(reading) >= 1", &d"id\n1\n", 685)
+    assert_query_error_contains(&d"SELECT s.id FROM sensors AS s WHERE ceil(s.note) > 0 LIMIT 0", &d"inconvertible value: `alpha` [STRING -> DOUBLE]", 686)
+    assert_query_error_contains(&d"SELECT s.id FROM sensors AS s WHERE floor(s.note) > 0 LIMIT 0", &d"inconvertible value: `alpha` [STRING -> DOUBLE]", 687)
+    assert_query_output(&d"SELECT id FROM sensors WHERE ceil(reading) IS NULL", &d"id\n2\n", 688)
+    assert_query_output(&d"SELECT id FROM sensors WHERE ceil(reading) IS NOT NULL", &d"id\n1\nNULL\n-1\n", 689)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE ceil(note) IS NULL", &d"inconvertible value: `alpha` [STRING -> DOUBLE]", 690)
+    assert_query_output(&d"SELECT id FROM sensors WHERE ceil(reading) IN (2)", &d"id\n1\n", 691)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE ceil(note) IN (2)", &d"inconvertible value: `alpha` [STRING -> DOUBLE]", 692)
+    assert_query_output(&d"SELECT id FROM sensors WHERE code IN (SELECT strpos(note, 'a') FROM sensors WHERE note IS NOT NULL)", &d"id\n2\n-1\n", 520)
+    assert_query_output(&d"SELECT id FROM sensors WHERE code IN (SELECT strpos(note, 'β') FROM sensors WHERE note = 'βeta')", &d"id\n-1\n", 521)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE code IN (SELECT strpos(note, id) FROM sensors)", &d"there is no matching function `strpos`", 522)
+    assert_query_output(&d"SELECT id FROM sensors WHERE code IN (SELECT position(note, 'a') FROM sensors WHERE note IS NOT NULL)", &d"id\n2\n-1\n", 527)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE code IN (SELECT position(note, id) FROM sensors)", &d"there is no matching function `position`", 528)
+    assert_query_output(&d"SELECT id FROM sensors WHERE flags IN (SELECT nanos(ts) FROM sensors)", &d"id\nNULL\n", 529)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE flags IN (SELECT nanos(ok) FROM sensors)", &d"argument type mismatch for function `nanos` at #1 expected: TIMESTAMP, actual: BOOLEAN", 530)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT split_part(note, 'a', 1) FROM sensors WHERE note IS NOT NULL)", &d"id\nNULL\n-1\n", 523)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT split_part(note, tag, 1) FROM sensors WHERE note IS NOT NULL)", &d"id\n1\nNULL\n-1\n", 524)
+    assert_query_output(&d"SELECT id FROM sensors WHERE note IN (SELECT split_part(note, 'a', -1) FROM sensors WHERE note IS NOT NULL)", &d"id\nNULL\n-1\n", 525)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE note IN (SELECT split_part(note, 'a', 0) FROM sensors)", &d"field position must not be zero", 526)
+    assert_query_output(&d"SELECT id FROM sensors AS s WHERE s.location IN (SELECT t.location FROM sensors AS t WHERE t.location = 'madrid')", &d"id\n1\nNULL\n", 464)
+    assert_query_output(&d"SELECT id FROM sensors s WHERE s.location IN (SELECT t.location FROM sensors t WHERE t.location = 'madrid')", &d"id\n1\nNULL\n", 465)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE location IN (SELECT id FROM sensors)", &d"unsupported comparison between filter column and literals", 457)
+    assert_query_error_contains(&d"SELECT id FROM sensors WHERE location IN (SELECT location FROM days)", &d"IN subquery must read from the same table", 458)
     if two_values != 0
         two_values
     else
@@ -156,6 +1240,99 @@ fn check_in_lists() -> Int ! io, alloc
                                 boolean_list
                             else
                                 check_boolean_filters()
+
+fn check_temporal_cast_projections() -> Int ! io, alloc
+    date_id = assert_query_output(&d"SELECT id::date FROM sensors", &d"id::date\n1970-01-01T00:00:00.001Z\n1970-01-01T00:00:00.002Z\nNULL\n1969-12-31T23:59:59.999Z\n", 5)
+    if date_id != 0
+        return date_id
+    date_column = assert_query_output(&d"SELECT day::date FROM sensors", &d"day::date\n2020-01-02T00:00:00.000Z\nNULL\n1970-01-01T00:00:00.000Z\n2020-06-15T12:30:00.000Z\n", 4)
+    if date_column != 0
+        return date_column
+    date_timestamp = assert_query_output(&d"SELECT ts::date FROM sensors", &d"ts::date\n2020-01-02T03:04:05.000Z\n2020-01-02T03:04:06.000Z\n2020-01-02T03:04:07.000Z\n2020-01-02T03:04:08.000Z\n", 3)
+    if date_timestamp != 0
+        return date_timestamp
+    timestamp_id = assert_query_output(&d"SELECT id::timestamp FROM sensors", &d"id::timestamp\n1970-01-01T00:00:00.000001Z\n1970-01-01T00:00:00.000002Z\nNULL\n1969-12-31T23:59:59.999999Z\n", 2)
+    if timestamp_id != 0
+        return timestamp_id
+    timestamp_date = assert_query_output(&d"SELECT day::timestamp FROM sensors", &d"day::timestamp\n2020-01-02T00:00:00.000000Z\nNULL\n1970-01-01T00:00:00.000000Z\n2020-06-15T12:30:00.000000Z\n", 1)
+    if timestamp_date != 0
+        return timestamp_date
+    date_days = assert_query_output_at(&d"SELECT id::date FROM days", &d"id::date\n1970-01-01T00:00:00.001Z\n1970-01-01T00:00:00.002Z\n1970-01-01T00:00:00.003Z\nNULL\n", 390, &d"tests/fixtures/h2")
+    if date_days != 0
+        return date_days
+    timestamp_days = assert_query_output_at(&d"SELECT id::timestamp FROM days", &d"id::timestamp\n1970-01-01T00:00:00.000001Z\n1970-01-01T00:00:00.000002Z\n1970-01-01T00:00:00.000003Z\nNULL\n", 391, &d"tests/fixtures/h2")
+    if timestamp_days != 0
+        return timestamp_days
+    negative_timestamp = sql_project_date_cast(&Timestamp(-1999))
+    if scalar_to_string(&negative_timestamp).eq(&d"1969-12-31T23:59:59.999Z") == 0
+        return 392
+    overflow_high = sql_project_timestamp_cast(&Date(9223372036854776))
+    if !scalar_is_null(&overflow_high)
+        return 393
+    overflow_low = sql_project_timestamp_cast(&Date(-9223372036854776))
+    if !scalar_is_null(&overflow_low)
+        return 394
+    0
+
+fn check_narrow_cast_projections() -> Int ! io, alloc
+    byte_id = assert_query_output(&d"SELECT id::byte FROM sensors", &d"id::byte\n1\n2\n0\n-1\n", 400)
+    if byte_id != 0
+        return byte_id
+    byte_flags = assert_query_output(&d"SELECT flags::byte FROM sensors", &d"flags::byte\n10\n0\n0\n42\n", 401)
+    if byte_flags != 0
+        return byte_flags
+    byte_text = assert_query_output(&d"SELECT note::byte FROM sensors", &d"note::byte\n0\n0\n0\n0\n", 402)
+    if byte_text != 0
+        return byte_text
+    byte_days = assert_query_output_at(&d"SELECT id::byte FROM days", &d"id::byte\n1\n2\n3\n0\n", 403, &d"tests/fixtures/h2")
+    if byte_days != 0
+        return byte_days
+    short_id = assert_query_output(&d"SELECT id::short FROM sensors", &d"id::short\n1\n2\n0\n-1\n", 404)
+    if short_id != 0
+        return short_id
+    short_code = assert_query_output(&d"SELECT code::short FROM sensors", &d"code::short\n7\n0\n-32768\n1\n", 405)
+    if short_code != 0
+        return short_code
+    short_days = assert_query_output_at(&d"SELECT id::short FROM days", &d"id::short\n1\n2\n3\n0\n", 406, &d"tests/fixtures/h2")
+    if short_days != 0
+        return short_days
+    char_column = assert_query_output(&d"SELECT ch::char FROM sensors", &d"ch::char\nA\n\nβ\n東\n", 407)
+    if char_column != 0
+        return char_column
+    char_text = assert_query_output(&d"SELECT note::char FROM sensors", &d"note::char\na\n\n\nβ\n", 408)
+    if char_text != 0
+        return char_text
+    symbol_location = assert_query_output(&d"SELECT location::symbol FROM sensors", &d"location::symbol\nmadrid\nNULL\nmadrid\n東京\n", 415)
+    if symbol_location != 0
+        return symbol_location
+    symbol_id = assert_query_output(&d"SELECT id::symbol FROM sensors", &d"id::symbol\n1\n2\nNULL\n-1\n", 416)
+    if symbol_id != 0
+        return symbol_id
+    varchar_note = assert_query_output(&d"SELECT note::varchar FROM sensors", &d"note::varchar\nalpha\nNULL\n\nβeta\n", 417)
+    if varchar_note != 0
+        return varchar_note
+    varchar_days = assert_query_output_at(&d"SELECT note::varchar FROM days", &d"note::varchar\nalpha\nNULL\nbeta\n東京\n", 418, &d"tests/fixtures/h2")
+    if varchar_days != 0
+        return varchar_days
+    wrapped_char = sql_project_char_cast(&Long(65536))
+    if scalar_to_string(&wrapped_char).len() != 0
+        return 409
+    wrapped_byte = sql_project_byte_cast(&Long(255))
+    if scalar_to_string(&wrapped_byte).eq(&d"-1") == 0
+        return 410
+    wrapped_short = sql_project_short_cast(&Long(32768))
+    if scalar_to_string(&wrapped_short).eq(&d"-32768") == 0
+        return 411
+    unicode_char = sql_project_char_cast(&Text(d"βeta"))
+    if scalar_to_string(&unicode_char).eq(&d"β") == 0
+        return 412
+    supplementary_text = Text(d"💩")
+    if !sql_char_cast_unrenderable(&supplementary_text)
+        return 413
+    scalar_unicode = Char(946)
+    if scalar_to_string(&scalar_unicode).eq(&d"β") == 0
+        return 414
+    0
 
 fn check_boolean_filters() -> Int ! io, alloc
     both = assert_query_output(&d"SELECT id, flags FROM sensors WHERE id IN (1,2) AND flags IN (10)", &d"id\tflags\n1\t10\n", 60)
@@ -1218,7 +2395,7 @@ fn check_double_cast_temporal() -> Int ! io, alloc
                         else
                             check_double_text_cast()
 
-fn check_double_text_cast() -> Int ! alloc
+fn check_double_text_cast() -> Int ! io, alloc
     number = sql_project_double_cast(&Text(d"+42.5"))
     if scalar_to_string(&number).eq(&d"42.5") == 0
         return 374
@@ -1237,7 +2414,97 @@ fn check_double_text_cast() -> Int ! alloc
     non_finite = sql_project_double_cast(&Text(d"1e9999"))
     if !scalar_is_null(&non_finite)
         return 379
-    0
+    check_projection_float_cast()
+
+fn check_projection_float_cast() -> Int ! io, alloc
+    id_cast = assert_query_output(&d"SELECT id::float FROM sensors", &d"id::DOUBLE\n1.0\n2.0\nNULL\n-1.0\n", 390)
+    if id_cast != 0
+        id_cast
+    else
+        flags_cast = assert_query_output(&d"SELECT flags::float FROM sensors", &d"flags::DOUBLE\n10.0\nNULL\n0.0\n42.0\n", 391)
+        if flags_cast != 0
+            flags_cast
+        else
+            note_cast = assert_query_output(&d"SELECT note::float FROM sensors", &d"note::DOUBLE\nNULL\nNULL\nNULL\nNULL\n", 392)
+            if note_cast != 0
+                note_cast
+            else
+                reading_cast = assert_query_output(&d"SELECT reading::float FROM sensors", &d"reading::DOUBLE\n1.5\nNULL\n0.0\n-0.0\n", 393)
+                if reading_cast != 0
+                    reading_cast
+                else
+                    score_cast = assert_query_output(&d"SELECT score::float FROM sensors", &d"score::DOUBLE\n1.25\nNULL\n0.0\n-1.5\n", 394)
+                    if score_cast != 0
+                        score_cast
+                    else
+                        empty_cast = assert_query_output(&d"SELECT id::float FROM sensors WHERE id > 100", &d"id::DOUBLE\n", 395)
+                        if empty_cast != 0
+                            empty_cast
+                        else
+                            alias_cast = assert_query_output(&d"SELECT id::FLOAT AS id_float FROM sensors ORDER BY id DESC", &d"id_float\n2.0\n1.0\n-1.0\nNULL\n", 396)
+                            if alias_cast != 0
+                                alias_cast
+                            else
+                                missing_column = assert_query_error(&d"SELECT missing::float FROM sensors", 397)
+                                if missing_column != 0
+                                    missing_column
+                                else
+                                    check_float_text_cast()
+
+fn check_float_text_cast() -> Int ! io, alloc
+    rounded = sql_project_float_cast(&Text(d"0.1"))
+    if scalar_to_string(&rounded).eq(&d"0.10000000149011612") == 0
+        return 398
+    invalid = sql_project_float_cast(&Text(d"0.1tail"))
+    if !scalar_is_null(&invalid)
+        return 399
+    check_f32_cast_rounding()
+
+fn assert_f32_rounding(value: Float, expected: &String, code: Int) -> Int ! alloc
+    converted = Float32Bits.from_f64(value)
+    actual = converted.to_float()
+    actual_bits = str_to_f64_bits(&actual.to_str())
+    expected_bits = str_to_f64_bits(expected)
+    if actual_bits == expected_bits
+        0
+    else
+        code
+
+fn check_f32_cast_rounding() -> Int ! alloc
+    ordinary = assert_f32_rounding(0.1, &d"0.10000000149011612", 380)
+    if ordinary != 0
+        ordinary
+    else
+        tie_even = assert_f32_rounding(1.0000000596046448, &d"1.0", 381)
+        if tie_even != 0
+            tie_even
+        else
+            tie_odd = assert_f32_rounding(1.0000001788139343, &d"1.000000238418579", 382)
+            if tie_odd != 0
+                tie_odd
+            else
+                min_subnormal_input = f64_bits_to_float(str_to_f64_bits(&d"1e-45"))
+                subnormal = assert_f32_rounding(min_subnormal_input, &d"1.401298464324817e-45", 383)
+                if subnormal != 0
+                    subnormal
+                else
+                    underflow_input = f64_bits_to_float(str_to_f64_bits(&d"1e-50"))
+                    underflow = assert_f32_rounding(underflow_input, &d"0.0", 384)
+                    if underflow != 0
+                        underflow
+                    else
+                        negative_underflow_input = f64_bits_to_float(str_to_f64_bits(&d"-1e-50"))
+                        negative_zero = assert_f32_rounding(negative_underflow_input, &d"-0.0", 385)
+                        if negative_zero != 0
+                            negative_zero
+                        else
+                            overflow_input = f64_bits_to_float(str_to_f64_bits(&d"3.4028236e38"))
+                            overflow_bits = Float32Bits.from_f64(overflow_input)
+                            overflow = overflow_bits.to_float()
+                            if overflow.to_str().eq(d"inf") != 0
+                                386
+                            else
+                                0
 
 fn assert_query_parse_error(sql: &String, code: Int) -> Int ! alloc
     match SqlQuery.parse(sql)

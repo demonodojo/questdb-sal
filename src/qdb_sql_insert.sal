@@ -1,0 +1,163 @@
+import "qdb_sql_query.sal"
+import "qdb_types.sal"
+
+struct QdbSqlInsert
+    marker: Int
+
+enum SqlInsertResult
+    SqlInsertNotInsert
+    SqlInsertError(Error)
+    SqlInsertParsed(String, List[String], List[Scalar], Bool)
+    SqlInsertParsedMany(String, List[String], List[List[Scalar]], Bool)
+
+static QdbSqlInsert.parse(sql: &String) -> SqlInsertResult ! alloc
+    position = 0
+    skip_sql_space(sql, &mut position)
+    if !sql_keyword_at(sql, position, &d"insert")
+        return SqlInsertNotInsert
+    position = position + 6
+    skip_sql_space(sql, &mut position)
+    if !sql_keyword_at(sql, position, &d"into")
+        return SqlInsertError(error_new(d"INSERT requires INTO"))
+    position = position + 4
+    skip_sql_space(sql, &mut position)
+    table_result = sql_identifier(sql, &mut position)
+    table_name = match table_result
+        SqlIdentifierValue(name) => QdbSqlInsert.lower_name(&name)
+        SqlIdentifierError => d""
+    if table_name.len() == 0
+        return SqlInsertError(error_new(d"INSERT requires a table name"))
+    columns = List.new[String]()
+    has_columns = false
+    skip_sql_space(sql, &mut position)
+    if sql_keyword_at(sql, position, &d"default")
+        position = position + 7
+        skip_sql_space(sql, &mut position)
+        if !sql_keyword_at(sql, position, &d"values")
+            return SqlInsertError(error_new(d"DEFAULT must be followed by VALUES"))
+        position = position + 6
+        skip_sql_space(sql, &mut position)
+        if position < sql.len() && sql.char(position) == 59
+            position = position + 1
+        skip_sql_space(sql, &mut position)
+        if position != sql.len()
+            return SqlInsertError(error_new(d"unsupported INSERT clause"))
+        return SqlInsertParsed(table_name, columns, List.new[Scalar](), true)
+    if position < sql.len() && sql.char(position) == 40
+        has_columns = true
+        position = position + 1
+        skip_sql_space(sql, &mut position)
+        reading_columns = true
+        while position < sql.len() && reading_columns
+            identifier_result = sql_identifier(sql, &mut position)
+            column_name = match identifier_result
+                SqlIdentifierValue(name) => QdbSqlInsert.lower_name(&name)
+                SqlIdentifierError => d""
+            if column_name.len() == 0
+                return SqlInsertError(error_new(d"invalid INSERT column list"))
+            columns.push(column_name)
+            skip_sql_space(sql, &mut position)
+            if position < sql.len() && sql.char(position) == 44
+                position = position + 1
+                skip_sql_space(sql, &mut position)
+            elsif position < sql.len() && sql.char(position) == 41
+                position = position + 1
+                reading_columns = false
+            else
+                return SqlInsertError(error_new(d"expected comma or closing parenthesis in INSERT column list"))
+    skip_sql_space(sql, &mut position)
+    if !sql_keyword_at(sql, position, &d"values")
+        return SqlInsertError(error_new(d"INSERT requires one VALUES row"))
+    position = position + 6
+    skip_sql_space(sql, &mut position)
+    rows = List.new[List[Scalar]]()
+    reading_rows = true
+    parse_error = error_new(d"")
+    while position < sql.len() && reading_rows && parse_error.message.len() == 0
+        if sql.char(position) != 40
+            parse_error = error_new(d"INSERT VALUES requires parenthesized rows")
+        else
+            position = position + 1
+            values = List.new[Scalar]()
+            reading_values = true
+            while position < sql.len() && reading_values && parse_error.message.len() == 0
+                skip_sql_space(sql, &mut position)
+                match QdbSqlInsert.parse_value(sql, &mut position)
+                    SqlLiteralError(err) =>
+                        parse_error = err
+                        0
+                    SqlLiteralValue(value) =>
+                        values.push(value)
+                        0
+                skip_sql_space(sql, &mut position)
+                if position >= sql.len()
+                    parse_error = error_new(d"INSERT VALUES row is unterminated")
+                elsif sql.char(position) == 44
+                    position = position + 1
+                elsif sql.char(position) == 41
+                    position = position + 1
+                    reading_values = false
+                else
+                    parse_error = error_new(d"expected comma or closing parenthesis in INSERT VALUES")
+            if parse_error.message.len() == 0
+                if values.len() == 0
+                    parse_error = error_new(d"INSERT VALUES row is empty")
+                else
+                    rows.push(values)
+                    skip_sql_space(sql, &mut position)
+                    if position < sql.len() && sql.char(position) == 44
+                        position = position + 1
+                        skip_sql_space(sql, &mut position)
+                    else
+                        reading_rows = false
+    if parse_error.message.len() > 0
+        return SqlInsertError(parse_error)
+    if reading_rows || rows.len() == 0
+        return SqlInsertError(error_new(d"INSERT VALUES rows are empty or incomplete"))
+    skip_sql_space(sql, &mut position)
+    if position < sql.len() && sql.char(position) == 59
+        position = position + 1
+    skip_sql_space(sql, &mut position)
+    if position != sql.len()
+        return SqlInsertError(error_new(d"unsupported INSERT clause"))
+    if rows.len() == 1
+        SqlInsertParsed(table_name, columns, rows.get(0).clone(), has_columns)
+    else
+        SqlInsertParsedMany(table_name, columns, rows, has_columns)
+
+static QdbSqlInsert.lower_name(name: &String) -> String ! alloc
+    result = d""
+    index = 0
+    while index < name.len()
+        code = name.char(index)
+        if code >= 65 && code <= 90
+            code = code + 32
+        result = result + utf8_codepoint_string(code)
+        index = index + 1
+    result
+
+static QdbSqlInsert.parse_value(sql: &String, position: &mut Int) -> SqlLiteralResult ! alloc
+    skip_sql_space(sql, position)
+    if *position < sql.len() && sql.char(*position) == 39
+        *position = *position + 1
+        start = *position
+        value = d""
+        closed = false
+        while *position < sql.len() && !closed
+            if sql.char(*position) == 39
+                value = value + sql.slice(start, *position)
+                if *position + 1 < sql.len() && sql.char(*position + 1) == 39
+                    value = value + "'"
+                    *position = *position + 2
+                    start = *position
+                else
+                    *position = *position + 1
+                    closed = true
+            else
+                *position = *position + 1
+        if closed
+            SqlLiteralValue(Text(value))
+        else
+            SqlLiteralError(error_new(d"unterminated string literal"))
+    else
+        parse_sql_literal(sql, position)

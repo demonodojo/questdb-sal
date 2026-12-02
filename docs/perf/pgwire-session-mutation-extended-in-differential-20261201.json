@@ -1,0 +1,183 @@
+{
+  "rust_commit": "0934c23424ba4311e4b2290ae7a60b88b2b31f6e",
+  "fixture": "tests/fixtures/h1",
+  "scenario": [
+    "UPDATE ext_in SET value = $1 WHERE id IN ($2, $3); params selected, 1, 3",
+    "SELECT * FROM ext_in",
+    "DELETE FROM ext_in WHERE id NOT IN ($1, $2); params 1, 3",
+    "SELECT * FROM ext_in"
+  ],
+  "exact_packet_match": true,
+  "sal_packets": [
+    [
+      {
+        "kind": "1",
+        "body_hex": ""
+      },
+      {
+        "kind": "2",
+        "body_hex": ""
+      },
+      {
+        "kind": "C",
+        "body_hex": "555044415445203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001310000000873656c6563746564"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000374776f"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001330000000873656c6563746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "1",
+        "body_hex": ""
+      },
+      {
+        "kind": "2",
+        "body_hex": ""
+      },
+      {
+        "kind": "C",
+        "body_hex": "44454c455445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001310000000873656c6563746564"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001330000000873656c6563746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ]
+  ],
+  "rust_packets": [
+    [
+      {
+        "kind": "1",
+        "body_hex": ""
+      },
+      {
+        "kind": "2",
+        "body_hex": ""
+      },
+      {
+        "kind": "C",
+        "body_hex": "555044415445203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001310000000873656c6563746564"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001320000000374776f"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001330000000873656c6563746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203300"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "1",
+        "body_hex": ""
+      },
+      {
+        "kind": "2",
+        "body_hex": ""
+      },
+      {
+        "kind": "C",
+        "body_hex": "44454c455445203100"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ],
+    [
+      {
+        "kind": "T",
+        "body_hex": "0002696400000000000000000000170004ffffffff000076616c75650000000000000000000019ffffffffffff0000"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001310000000873656c6563746564"
+      },
+      {
+        "kind": "D",
+        "body_hex": "000200000001330000000873656c6563746564"
+      },
+      {
+        "kind": "C",
+        "body_hex": "53454c454354203200"
+      },
+      {
+        "kind": "Z",
+        "body_hex": "49"
+      }
+    ]
+  ]
+}

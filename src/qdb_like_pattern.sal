@@ -1,0 +1,136 @@
+import "qdb_sql_query.sal"
+import "qdb_types.sal"
+
+struct QdbLikePattern
+    pattern: String
+    tokens: List[Int]
+    insensitive: Bool
+
+enum QdbLikeCompileResult
+    QdbLikeCompiled(QdbLikePattern)
+    QdbLikeCompileError(Error)
+
+enum QdbLikeMatchResult
+    QdbLikeMatched(Bool)
+    QdbLikeMatchError(Error)
+
+enum QdbLikeFoldResult
+    QdbLikeFolded(Int)
+    QdbLikeFoldError(Error)
+
+static QdbLikePattern.empty() -> QdbLikePattern ! alloc
+    QdbLikePattern(d"", List.new[Int](), false)
+
+static QdbLikePattern.compile(pattern: &String, insensitive: Bool) -> QdbLikeCompileResult ! alloc
+    tokens = List.new[Int]()
+    position = 0
+    while position < pattern.len()
+        codepoint = sql_utf8_codepoint_at(pattern, position)
+        if codepoint < 0
+            return QdbLikeCompileError(error_new(d"invalid UTF-8 in LIKE pattern"))
+        width = QdbLikePattern.utf8_width(pattern.char(position))
+        if codepoint == 92
+            position = position + width
+            if position >= pattern.len()
+                return QdbLikeCompileError(error_new(d"LIKE pattern must not end with escape character"))
+            escaped = sql_utf8_codepoint_at(pattern, position)
+            if escaped < 0
+                return QdbLikeCompileError(error_new(d"invalid UTF-8 in LIKE pattern"))
+            if insensitive
+                match QdbLikePattern.fold(escaped)
+                    QdbLikeFolded(value) =>
+                        tokens.push(value)
+                    QdbLikeFoldError(err) =>
+                        return QdbLikeCompileError(err)
+            else
+                tokens.push(escaped)
+            position = position + QdbLikePattern.utf8_width(pattern.char(position))
+        elsif codepoint == 37
+            tokens.push(-1)
+            position = position + width
+        elsif codepoint == 95
+            tokens.push(-2)
+            position = position + width
+        elsif insensitive
+            match QdbLikePattern.fold(codepoint)
+                QdbLikeFolded(value) =>
+                    tokens.push(value)
+                QdbLikeFoldError(err) =>
+                    return QdbLikeCompileError(err)
+        else
+            tokens.push(codepoint)
+            position = position + width
+    QdbLikeCompiled(QdbLikePattern(pattern.clone(), tokens, insensitive))
+
+method QdbLikePattern.matches(&self, text: &String) -> QdbLikeMatchResult ! alloc
+    text_position = 0
+    token_position = 0
+    wildcard_token = -1
+    wildcard_text = -1
+    while text_position < text.len()
+        matched_step = false
+        if token_position < self.tokens.len()
+            token = *self.tokens.get(token_position)
+            if token == -1
+                wildcard_token = token_position + 1
+                wildcard_text = text_position
+                token_position = token_position + 1
+                matched_step = true
+            elsif token == -2
+                text_position = text_position + QdbLikePattern.utf8_width(text.char(text_position))
+                token_position = token_position + 1
+                matched_step = true
+            else
+                actual = sql_utf8_codepoint_at(text, text_position)
+                if actual < 0
+                    return QdbLikeMatchError(error_new(d"invalid UTF-8 in LIKE input"))
+                if self.insensitive
+                    match QdbLikePattern.fold(actual)
+                        QdbLikeFolded(value) =>
+                            actual = value
+                        QdbLikeFoldError(err) =>
+                            return QdbLikeMatchError(err)
+                if actual == token
+                    text_position = text_position + QdbLikePattern.utf8_width(text.char(text_position))
+                    token_position = token_position + 1
+                    matched_step = true
+        if !matched_step
+            if wildcard_token >= 0 && wildcard_text < text.len()
+                wildcard_text = wildcard_text + QdbLikePattern.utf8_width(text.char(wildcard_text))
+                text_position = wildcard_text
+                token_position = wildcard_token
+            else
+                return QdbLikeMatched(false)
+    while token_position < self.tokens.len() && *self.tokens.get(token_position) == -1
+        token_position = token_position + 1
+    if token_position == self.tokens.len()
+        QdbLikeMatched(true)
+    else
+        QdbLikeMatched(false)
+
+static QdbLikePattern.fold(codepoint: Int) -> QdbLikeFoldResult ! alloc
+    text = utf8_codepoint_string(codepoint)
+    match SqlQuery.subquery_case_text(&Text(text), false)
+        SqlCaseError => QdbLikeFoldError(error_new(d"ILIKE case folding for this codepoint is unsupported"))
+        SqlCaseValue(Null) => QdbLikeFolded(codepoint)
+        SqlCaseValue(Text(lowered)) =>
+            if lowered.len() == 0
+                return QdbLikeFolded(codepoint)
+            first = sql_utf8_codepoint_at(&lowered, 0)
+            if first < 0
+                return QdbLikeFoldError(error_new(d"invalid UTF-8 after ILIKE case folding"))
+            width = QdbLikePattern.utf8_width(lowered.char(0))
+            if width == lowered.len()
+                QdbLikeFolded(first)
+            else
+                QdbLikeFolded(codepoint)
+
+static QdbLikePattern.utf8_width(first: Int) -> Int
+    if first < 128
+        1
+    elsif first < 224
+        2
+    elsif first < 240
+        3
+    else
+        4

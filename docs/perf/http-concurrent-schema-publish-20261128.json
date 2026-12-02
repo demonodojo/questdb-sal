@@ -1,0 +1,2072 @@
+{
+  "sal_commit": "worktree",
+  "rust_commit": "9a1abc098f416836f6b7f6cba3a3595a53376729",
+  "fixture": "/home/jmdiez/Trabajo/demonodojo/questdb-sal/tests/fixtures/h1",
+  "sql_template": "CREATE TABLE parallel_<round>_<index> (id INT NOT NULL)",
+  "rounds": [
+    {
+      "sal": {
+        "engine": "SAL",
+        "creates": [
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_0_0 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_0_1 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_0_2 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_0_3 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_0_4 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_0_5 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_0_6 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_0_7 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 763.43096
+      },
+      "rust": {
+        "engine": "Rust",
+        "creates": [
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 55.406782
+      }
+    },
+    {
+      "sal": {
+        "engine": "SAL",
+        "creates": [
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_1_0 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_1_1 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_1_2 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_1_3 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_1_4 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_1_5 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_1_6 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_1_7 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 749.732402
+      },
+      "rust": {
+        "engine": "Rust",
+        "creates": [
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 58.057838
+      }
+    },
+    {
+      "sal": {
+        "engine": "SAL",
+        "creates": [
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_2_0 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_2_1 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_2_2 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_2_3 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_2_4 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_2_5 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_2_6 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_2_7 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 789.389587
+      },
+      "rust": {
+        "engine": "Rust",
+        "creates": [
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 60.331324
+      }
+    },
+    {
+      "sal": {
+        "engine": "SAL",
+        "creates": [
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_3_0 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_3_1 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_3_2 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_3_3 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_3_4 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_3_5 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_3_6 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_3_7 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 796.126645
+      },
+      "rust": {
+        "engine": "Rust",
+        "creates": [
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 66.365335
+      }
+    },
+    {
+      "sal": {
+        "engine": "SAL",
+        "creates": [
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_4_0 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_4_1 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_4_2 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_4_3 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_4_4 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_4_5 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_4_6 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "response": {
+              "query": "CREATE TABLE parallel_4_7 (id INT NOT NULL)",
+              "columns": [],
+              "timestamp": -1,
+              "dataset": [],
+              "count": 0
+            }
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 808.099579
+      },
+      "rust": {
+        "engine": "Rust",
+        "creates": [
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          },
+          {
+            "ok": true,
+            "messages": [
+              [
+                "C",
+                "435245415445205441424c4500"
+              ],
+              [
+                "Z",
+                "49"
+              ]
+            ]
+          }
+        ],
+        "all_creates_succeeded": true,
+        "visibility": [
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          },
+          {
+            "ok": true,
+            "status": 200,
+            "columns": [
+              {
+                "name": "id",
+                "type": "INT"
+              }
+            ],
+            "dataset": [],
+            "count": 0
+          }
+        ],
+        "all_tables_visible": true,
+        "elapsed_ms": 70.248287
+      }
+    }
+  ],
+  "resources_before": {
+    "sal": {
+      "rss_peak_kib": 2724,
+      "rss_kib": 2724,
+      "cpu_seconds": 0.0,
+      "read_bytes": 0,
+      "write_bytes": 0
+    },
+    "rust": {
+      "rss_peak_kib": 4180,
+      "rss_kib": 4180,
+      "cpu_seconds": 0.0,
+      "read_bytes": 0,
+      "write_bytes": 0
+    }
+  },
+  "resources_after": {
+    "sal": {
+      "rss_peak_kib": 16184,
+      "rss_kib": 16184,
+      "cpu_seconds": 0.34,
+      "read_bytes": 0,
+      "write_bytes": 0
+    },
+    "rust": {
+      "rss_peak_kib": 6332,
+      "rss_kib": 6332,
+      "cpu_seconds": 0.08,
+      "read_bytes": 0,
+      "write_bytes": 0
+    }
+  },
+  "result": "match",
+  "comparison_note": "Concurrent DDL is sent through SAL HTTP and Rust PostgreSQL Wire; both engines are then checked through HTTP SELECT * for valid empty-table metadata and dataset."
+}

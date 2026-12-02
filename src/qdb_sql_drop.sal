@@ -1,0 +1,80 @@
+import "qdb_types.sal"
+import "qdb_column_definition.sal"
+
+struct QdbSqlDrop
+    marker: Int
+
+enum SqlDropResult
+    SqlDropNotDrop
+    SqlDropError(Error)
+    SqlDropParsed(String, Bool)
+
+static QdbSqlDrop.parse(sql: &String) -> SqlDropResult ! alloc
+    position = QdbSqlDrop.skip_space(sql, 0)
+    if !QdbSqlDrop.keyword_at(sql, position, &d"drop")
+        return SqlDropNotDrop
+    position = QdbSqlDrop.skip_space(sql, position + 4)
+    if !QdbSqlDrop.keyword_at(sql, position, &d"table")
+        return SqlDropError(error_new(d"unsupported DROP statement"))
+    position = QdbSqlDrop.skip_space(sql, position + 5)
+    if_exists = false
+    if QdbSqlDrop.keyword_at(sql, position, &d"if")
+        position = QdbSqlDrop.skip_space(sql, position + 2)
+        if !QdbSqlDrop.keyword_at(sql, position, &d"exists")
+            return SqlDropError(error_new(d"expected EXISTS after DROP TABLE IF"))
+        position = QdbSqlDrop.skip_space(sql, position + 6)
+        if_exists = true
+    name = QdbSqlDrop.read_name(sql, position)
+    if name.used == 0
+        return SqlDropError(error_new(d"DROP TABLE requires a table name"))
+    if name.value.eq(&d"_qdb_rust_defaults") != 0
+        return SqlDropError(error_new(d"cannot drop the native schema defaults table"))
+    position = QdbSqlDrop.skip_space(sql, position + name.used)
+    if position < sql.len() && sql.char(position) == 59
+        position = QdbSqlDrop.skip_space(sql, position + 1)
+    if position != sql.len()
+        SqlDropError(error_new(d"unsupported DROP TABLE clause"))
+    else
+        SqlDropParsed(name.value, if_exists)
+
+static QdbSqlDrop.keyword_at(sql: &String, position: Int, keyword: &String) -> Bool
+    if position < 0 || position + keyword.len() > sql.len()
+        return false
+    index = 0
+    equal = true
+    while index < keyword.len() && equal
+        code = QdbSqlDrop.lower_ascii(sql.char(position + index))
+        if code != keyword.char(index)
+            equal = false
+        index = index + 1
+    end = position + keyword.len()
+    equal && (end == sql.len() || QdbSqlDrop.is_space(sql.char(end)))
+
+static QdbSqlDrop.read_name(sql: &String, position: Int) -> SqlDropName ! alloc
+    if position >= sql.len() || !qdb_column_name_start(QdbSqlDrop.lower_ascii(sql.char(position)))
+        return SqlDropName(d"", 0)
+    value = d""
+    index = position
+    while index < sql.len() && qdb_column_name_continue(QdbSqlDrop.lower_ascii(sql.char(index)))
+        value = value + utf8_codepoint_string(QdbSqlDrop.lower_ascii(sql.char(index)))
+        index = index + 1
+    SqlDropName(value, index - position)
+
+static QdbSqlDrop.skip_space(sql: &String, position: Int) -> Int
+    index = position
+    while index < sql.len() && QdbSqlDrop.is_space(sql.char(index))
+        index = index + 1
+    index
+
+static QdbSqlDrop.is_space(code: Int) -> Bool
+    code == 32 || code == 9 || code == 10 || code == 13
+
+static QdbSqlDrop.lower_ascii(code: Int) -> Int
+    if code >= 65 && code <= 90
+        code + 32
+    else
+        code
+
+struct SqlDropName
+    value: String
+    used: Int

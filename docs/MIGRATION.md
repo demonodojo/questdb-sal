@@ -103,6 +103,8 @@ El port no es una traducción de Rust: se escribe en SAL idiomático. La autorid
 
 **Propiedad y efectos.** Modelo de Rust más `@arena`: movimiento por defecto, `&T`/`&mut T` para prestar (con lifetimes y elisión), `x.clone()` explícito para copia profunda y liberación por glue al salir de ámbito. Nada de copias implícitas ni heurísticas de valor «fresco».
 
+**`d"…"` solo cuando la copia es imprescindible.** El literal normal se presta y no reserva; `d"…"` crea un `String` con dueño y exige `alloc`. Úsalo solo si el valor debe poseerse (guardarlo en un struct o colección, devolverlo con dueño, mutarlo). En concatenaciones con `+` nunca es necesario: escribe `"prefijo" + s`, no `d"prefijo" + s` (`Style/PlusLiteral` lo detecta).
+
 **Formato y linter.** Sangría con espacios (un tabulador es `E_PARSE`), comentarios con `#`, y la última expresión del bloque es el valor. Todo `.sal` editado pasa por `standard check` antes de cerrar la unidad; aplica `standard fix` y revisa el diff. `sal fmt` es idempotente pero no aplica las reglas de `standard`. Un `standard check` limpio no implica conformidad con `buenas-practicas.md`: recorre su §8 a mano. Cita el comando exacto y su resultado en `docs/STATUS.md`; si no se pudo ejecutar, dilo.
 
 **Límites del lenguaje.** No amplíes la superficie de SAL ni inventes códigos `E_*` para que entre el port: lo no soportado se adapta en el diseño o se reporta como incidencia del compilador. Si una práctica se repite y `standard` no la cubre, se propone en el repo de SAL, no se aplica parcheando `../sal`.

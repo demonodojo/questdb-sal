@@ -1,0 +1,697 @@
+import "io/abi.sal"
+import "io/fs.sal"
+import "io/io.sal"
+import "io/process.sal"
+import "io/time.sal"
+import "qdb_storage_create.sal"
+import "qdb_column_definition.sal"
+import "qdb_storage_io.sal"
+import "qdb_storage_table.sal"
+import "qdb_types.sal"
+import "qdb_float32_cast.sal"
+
+struct QdbStorageWriter
+    marker: Int
+
+enum WriterResult
+    WriterOk(Int)
+    WriterError(Error)
+
+enum WriterBytesResult
+    WriterBytesOk(Bytes)
+    WriterBytesError(Error)
+
+static QdbStorageWriter.append_row(data_dir: &String, table_name: &String, values: &List[Scalar]) -> WriterResult ! io, alloc
+    QdbStorageWriter.append_row_mode(data_dir, table_name, values, true)
+
+static QdbStorageWriter.append_row_mode(data_dir: &String, table_name: &String, values: &List[Scalar], apply_defaults: Bool) -> WriterResult ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => WriterError(err)
+        TableOk(table) =>
+            if !QdbStorageWriter.supported_table(&table, values)
+                WriterError(error_new(d"append requires a non-WAL PARTITION BY NONE table without a designated timestamp and fixed-width or STRING columns"))
+            else
+                lock_path = data_dir + "/db/.qdb-sal-writer-" + table_name + ".lock"
+                if QdbStorageCreate.acquire_lock_dir(&lock_path) < 0
+                    WriterError(error_new(d"table writer is locked; remove stale .qdb-sal-writer.lock only after confirming no server is writing"))
+                else
+                    table_dir = data_dir + "/db/" + table_name
+                    result = QdbStorageWriter.append_locked(data_dir, &table_dir, table_name, values, apply_defaults)
+                    if QdbStorageCreate.remove_lock_dir(&lock_path) != 0
+                        WriterError(error_new(d"append finished but writer lock cleanup failed; remove stale .qdb-sal-writer.lock only after confirming no server is writing"))
+                    else
+                        result
+
+static QdbStorageWriter.replace_rows(data_dir: &String, table_name: &String, rows: &List[List[Scalar]]) -> WriterResult ! io, alloc
+    if !QdbStorageCreate.valid_name(table_name)
+        return WriterError(error_new(d"invalid table name for row replacement"))
+    db_dir = data_dir + "/db"
+    lock_path = db_dir + "/.qdb-sal-writer-" + table_name + ".lock"
+    if QdbStorageCreate.acquire_lock_dir(&lock_path) < 0
+        return WriterError(error_new(d"table writer is locked"))
+    result = QdbStorageWriter.replace_rows_locked(data_dir, &db_dir, table_name, rows)
+    if QdbStorageCreate.remove_lock_dir(&lock_path) != 0
+        WriterError(error_new(d"row replacement finished but writer lock cleanup failed"))
+    else
+        result
+
+static QdbStorageWriter.replace_schema_rows(data_dir: &String, table_name: &String, definitions: &List[QdbColumnDefinition], rows: &List[List[Scalar]]) -> WriterResult ! io, alloc
+    if !QdbStorageCreate.valid_name(table_name) || !QdbStorageCreate.valid_columns(definitions)
+        return WriterError(error_new(d"invalid table name or replacement schema"))
+    db_dir = data_dir + "/db"
+    lock_path = db_dir + "/.qdb-sal-writer-" + table_name + ".lock"
+    if QdbStorageCreate.acquire_lock_dir(&lock_path) < 0
+        return WriterError(error_new(d"table writer is locked"))
+    result = QdbStorageWriter.replace_schema_rows_locked(data_dir, &db_dir, table_name, definitions, rows)
+    if QdbStorageCreate.remove_lock_dir(&lock_path) != 0
+        WriterError(error_new(d"schema replacement finished but writer lock cleanup failed"))
+    else
+        result
+
+static QdbStorageWriter.drop_table(data_dir: &String, table_name: &String, if_exists: Bool) -> Error ! io, alloc
+    if !QdbStorageCreate.valid_name(table_name)
+        error_new(d"invalid table name")
+    else
+        db_dir = data_dir + "/db"
+        if Path.new(db_dir).is_dir() == 0
+            if if_exists
+                error_new(d"")
+            else
+                error_new(d"table directory not found")
+        else
+            lock_path = db_dir + "/.qdb-sal-writer-" + table_name + ".lock"
+            if QdbStorageCreate.acquire_lock_dir(&lock_path) < 0
+                error_new(d"table writer is locked")
+            else
+                result = QdbStorageWriter.drop_table_locked(data_dir, &db_dir, table_name, if_exists)
+                lock_cleanup = QdbStorageCreate.remove_lock_dir(&lock_path)
+                if lock_cleanup != 0 && result.message.len() == 0
+                    error_new(d"table drop finished but writer lock cleanup failed")
+                else
+                    result
+
+static QdbStorageWriter.drop_table_locked(data_dir: &String, db_dir: &String, table_name: &String, if_exists: Bool) -> Error ! io, alloc
+    target = db_dir + "/" + table_name
+    if Path.new(target).is_dir() == 0
+        if if_exists
+            error_new(d"")
+        else
+            error_new(d"table directory not found")
+    else
+        match open_table(data_dir, table_name)
+            TableError(err) => err
+            TableOk(table) =>
+                if table.meta.partition_by != PARTITION_BY_NONE || table.meta.wal_enabled
+                    error_new(d"DROP TABLE requires a non-WAL PARTITION BY NONE table")
+                else
+                    hidden = db_dir + "/." + table_name + ".qdb-sal-drop-" + uptime_ms().to_str()
+                    if QdbStorageWriter.rename_path(&target, &hidden) < 0
+                        error_new(d"cannot publish native table drop")
+                    elsif QdbStorageCreate.sync_path(db_dir) < 0
+                        error_new(d"table drop published but database directory sync failed")
+                    elsif QdbStorageWriter.remove_tree(&hidden) < 0
+                        error_new(d"table dropped but native files could not be removed")
+                    elsif QdbStorageCreate.sync_path(db_dir) < 0
+                        error_new(d"table drop cleanup finished but database directory sync failed")
+                    else
+                        error_new(d"")
+
+static QdbStorageWriter.replace_rows_locked(data_dir: &String, db_dir: &String, table_name: &String, rows: &List[List[Scalar]]) -> WriterResult ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => WriterError(err)
+        TableOk(table) =>
+            if table.meta.partition_by != PARTITION_BY_NONE || table.meta.wal_enabled || table.meta.timestamp_index != -1 || table.txn.fixed_row_count != 0 || table.txn.partitions.len() != 0 || table.txn.symbol_counts.len() != 0
+                return WriterError(error_new(d"row replacement requires a non-WAL PARTITION BY NONE table without a designated timestamp"))
+            row_index = 0
+            schema_values = List.new[Scalar]()
+            column_index = 0
+            while column_index < table.meta.columns.len()
+                schema_values.push(Null)
+                column_index = column_index + 1
+            if !QdbStorageWriter.supported_table(&table, &schema_values)
+                return WriterError(error_new(d"row replacement contains unsupported table or column types"))
+            row_index = 0
+            while row_index < rows.len()
+                row = rows.get(row_index)
+                if row.len() != table.meta.columns.len()
+                    return WriterError(error_new(d"replacement row does not match the table schema"))
+                if !QdbStorageWriter.supported_table(&table, &row)
+                    return WriterError(error_new(d"row replacement contains unsupported table or column types"))
+                row_index = row_index + 1
+            nonce = uptime_ms()
+            stage_root = data_dir + "/.qdb-sal-rewrite-" + table_name + "-" + nonce.to_str()
+            stage_table = d"rewrite"
+            definitions = List.new[QdbColumnDefinition]()
+            index = 0
+            while index < table.meta.columns.len()
+                column = table.meta.columns.get(index)
+                definitions.push(QdbColumnDefinition(column.name.dup(), column.tag))
+                index = index + 1
+            if Path.new(stage_root).mkdir() < 0
+                return WriterError(error_new(d"cannot create row replacement staging root"))
+            match QdbStorageCreate.create(&stage_root, &stage_table, &definitions)
+                ErrorResultErr(err) =>
+                    QdbStorageWriter.remove_tree(&stage_root)
+                    WriterError(err)
+                ErrorResultOk(_) =>
+                    append_error = error_new(d"")
+                    row_index = 0
+                    staged_table_dir = stage_root + "/db/rewrite"
+                    while row_index < rows.len() && append_error.message.len() == 0
+                        row = rows.get(row_index)
+                        match QdbStorageWriter.append_locked(&stage_root, &staged_table_dir, &stage_table, &row, false)
+                            WriterError(err) =>
+                                append_error = err
+                            WriterOk(_) => ()
+                        row_index = row_index + 1
+                    if append_error.message.len() > 0
+                        QdbStorageWriter.remove_tree(&stage_root)
+                        WriterError(append_error)
+                    else
+                        staged_dir = stage_root + "/db/rewrite"
+                        meta_path = staged_dir + "/_meta"
+                        match read_file_bytes(&meta_path, TABLE_FILE_MAX_BYTES)
+                            FileBytesErr(_) =>
+                                QdbStorageWriter.remove_tree(&stage_root)
+                                WriterError(error_new(d"cannot read staged table metadata"))
+                            FileBytesOk(meta) =>
+                                meta.set_u32(16, table.meta.table_id)
+                                name = QdbStorageCreate.table_name_bytes(table_name)
+                                name_path = staged_dir + "/_name"
+                                if QdbStorageWriter.write_existing(&meta_path, &meta) < 0 || QdbStorageCreate.sync_path(&meta_path) < 0 || QdbStorageWriter.write_existing(&name_path, &name) < 0 || QdbStorageCreate.sync_path(&name_path) < 0 || QdbStorageCreate.sync_path(&staged_dir) < 0
+                                    QdbStorageWriter.remove_tree(&stage_root)
+                                    WriterError(error_new(d"cannot sync staged replacement metadata"))
+                                else
+                                    staged_target = db_dir + "/." + table_name + ".qdb-sal-new"
+                                    target = db_dir + "/" + table_name
+                                    old_target = db_dir + "/." + table_name + ".qdb-sal-old"
+                                    moved_stage = QdbStorageWriter.rename_path(&staged_dir, &staged_target)
+                                    QdbStorageWriter.remove_tree(&stage_root)
+                                    if moved_stage < 0
+                                        WriterError(error_new(d"cannot stage replacement table directory"))
+                                    elsif QdbStorageWriter.rename_path(&target, &old_target) < 0
+                                        QdbStorageWriter.remove_tree(&staged_target)
+                                        WriterError(error_new(d"cannot preserve current table during replacement"))
+                                    elsif QdbStorageWriter.rename_path(&staged_target, &target) < 0
+                                        QdbStorageWriter.rename_path(&old_target, &target)
+                                        WriterError(error_new(d"cannot publish replacement table"))
+                                    else
+                                        _sync = QdbStorageCreate.sync_path(db_dir)
+                                        if _sync < 0
+                                            WriterError(error_new(d"replacement published but database directory sync failed"))
+                                        elsif QdbStorageWriter.remove_tree(&old_target) < 0
+                                            WriterError(error_new(d"replacement published but previous table cleanup failed"))
+                                        elsif QdbStorageCreate.sync_path(db_dir) < 0
+                                            WriterError(error_new(d"replacement cleanup finished but database directory sync failed"))
+                                        else
+                                            WriterOk(rows.len())
+
+static QdbStorageWriter.replace_schema_rows_locked(data_dir: &String, db_dir: &String, table_name: &String, definitions: &List[QdbColumnDefinition], rows: &List[List[Scalar]]) -> WriterResult ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => WriterError(err)
+        TableOk(table) =>
+            if table.meta.partition_by != PARTITION_BY_NONE || table.meta.wal_enabled || table.meta.timestamp_index != -1 || table.txn.fixed_row_count != 0 || table.txn.partitions.len() != 0 || table.txn.symbol_counts.len() != 0
+                return WriterError(error_new(d"schema replacement requires a non-WAL PARTITION BY NONE table without a designated timestamp"))
+            if definitions.len() <= table.meta.columns.len()
+                return WriterError(error_new(d"schema replacement must add at least one column"))
+            row_index = 0
+            while row_index < rows.len()
+                if rows.get(row_index).len() != definitions.len()
+                    return WriterError(error_new(d"replacement row does not match the new table schema"))
+                row_index = row_index + 1
+            nonce = uptime_ms()
+            stage_root = data_dir + "/.qdb-schemarewrite-" + table_name + "-" + nonce.to_str()
+            stage_table = d"rewrite"
+            if Path.new(stage_root).mkdir() < 0
+                return WriterError(error_new(d"cannot create schema replacement staging root"))
+            match QdbStorageCreate.create(&stage_root, &stage_table, definitions)
+                ErrorResultErr(err) =>
+                    QdbStorageWriter.remove_tree(&stage_root)
+                    WriterError(err)
+                ErrorResultOk(_) =>
+                    append_error = error_new(d"")
+                    row_index = 0
+                    staged_table_dir = stage_root + "/db/rewrite"
+                    while row_index < rows.len() && append_error.message.len() == 0
+                        row = rows.get(row_index)
+                        match QdbStorageWriter.append_locked(&stage_root, &staged_table_dir, &stage_table, &row, false)
+                            WriterError(err) =>
+                                append_error = err
+                            WriterOk(_) => ()
+                        row_index = row_index + 1
+                    if append_error.message.len() > 0
+                        QdbStorageWriter.remove_tree(&stage_root)
+                        WriterError(append_error)
+                    else
+                        staged_dir = stage_root + "/db/rewrite"
+                        meta_path = staged_dir + "/_meta"
+                        match read_file_bytes(&meta_path, TABLE_FILE_MAX_BYTES)
+                            FileBytesErr(_) =>
+                                QdbStorageWriter.remove_tree(&stage_root)
+                                WriterError(error_new(d"cannot read staged schema metadata"))
+                            FileBytesOk(meta) =>
+                                meta.set_u32(16, table.meta.table_id)
+                                name = QdbStorageCreate.table_name_bytes(table_name)
+                                name_path = staged_dir + "/_name"
+                                if QdbStorageWriter.write_existing(&meta_path, &meta) < 0 || QdbStorageCreate.sync_path(&meta_path) < 0 || QdbStorageWriter.write_existing(&name_path, &name) < 0 || QdbStorageCreate.sync_path(&name_path) < 0 || QdbStorageCreate.sync_path(&staged_dir) < 0
+                                    QdbStorageWriter.remove_tree(&stage_root)
+                                    WriterError(error_new(d"cannot sync staged schema metadata"))
+                                else
+                                    staged_target = db_dir + "/." + table_name + ".qdb-sal-new"
+                                    target = db_dir + "/" + table_name
+                                    old_target = db_dir + "/." + table_name + ".qdb-sal-old"
+                                    moved_stage = QdbStorageWriter.rename_path(&staged_dir, &staged_target)
+                                    QdbStorageWriter.remove_tree(&stage_root)
+                                    if moved_stage < 0
+                                        WriterError(error_new(d"cannot stage replacement schema directory"))
+                                    elsif QdbStorageWriter.rename_path(&target, &old_target) < 0
+                                        QdbStorageWriter.remove_tree(&staged_target)
+                                        WriterError(error_new(d"cannot preserve current table during schema replacement"))
+                                    elsif QdbStorageWriter.rename_path(&staged_target, &target) < 0
+                                        QdbStorageWriter.rename_path(&old_target, &target)
+                                        WriterError(error_new(d"cannot publish replacement schema"))
+                                    else
+                                        _sync = QdbStorageCreate.sync_path(db_dir)
+                                        if _sync < 0
+                                            WriterError(error_new(d"schema published but database directory sync failed"))
+                                        elsif QdbStorageWriter.remove_tree(&old_target) < 0
+                                            WriterError(error_new(d"schema published but previous table cleanup failed"))
+                                        elsif QdbStorageCreate.sync_path(db_dir) < 0
+                                            WriterError(error_new(d"schema cleanup finished but database directory sync failed"))
+                                        else
+                                            WriterOk(rows.len())
+
+static QdbStorageWriter.write_existing(path: &String, bytes: &Bytes) -> Int ! io, alloc
+    path_bytes = QdbStorageCreate.path_buffer(path)
+    fd = open_flags(path_bytes.ptr(), path.len(), O_WRONLY + O_TRUNC)
+    if fd < 0
+        fd
+    else
+        position = 0
+        while position < bytes.len()
+            count = Fd.new(fd).write(bytes.ptr() + position, bytes.len() - position)
+            if count <= 0
+                Fd.new(fd).close()
+                return -1
+            position = position + count
+        Fd.new(fd).close()
+        position
+
+static QdbStorageWriter.rename_path(old_path: &String, new_path: &String) -> Int ! io, alloc
+    old_bytes = QdbStorageCreate.path_buffer(old_path)
+    new_bytes = QdbStorageCreate.path_buffer(new_path)
+    rename_path_ptr(old_bytes.ptr(), old_path.len(), new_bytes.ptr(), new_path.len())
+
+static QdbStorageWriter.remove_tree(path: &String) -> Int ! io, alloc
+    pid = spawn_io_5(&d"/bin/sh", &d"-c", &d"rm -rf -- \"$1\"", &d"qdb-sal-rm", path, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+    if pid < 0
+        -1
+    else
+        Wait.from_raw(wait_pid(pid)).exit_code()
+
+static QdbStorageWriter.append_locked(data_dir: &String, table_dir: &String, table_name: &String, values: &List[Scalar], apply_defaults: Bool) -> WriterResult ! io, alloc
+    match open_table(data_dir, table_name)
+        TableError(err) => WriterError(err)
+        TableOk(table) =>
+            if !QdbStorageWriter.supported_table(&table, values)
+                WriterError(error_new(d"table changed or does not support this append"))
+            else
+                row = table.txn.transient_row_count
+                if row < 0 || row == 9223372036854775807
+                    WriterError(error_new(d"append row count is outside the supported range"))
+                else
+                    prepared = List.new[Scalar]()
+                    index = 0
+                    while index < values.len()
+                        prepared.push(values.get(index).clone())
+                        index = index + 1
+                    encode_error = if apply_defaults
+                        QdbStorageWriter.apply_defaults(&table, &mut prepared)
+                    else
+                        error_new(d"")
+                    encoded = List.new[Bytes]()
+                    index = 0
+                    while index < table.meta.columns.len() && encode_error.message.len() == 0
+                        column = table.meta.columns.get(index)
+                        value = prepared.get(index)
+                        match QdbStorageWriter.encode_value(column.tag, &value, &column.name)
+                            WriterBytesError(err) =>
+                                encode_error = err
+                            WriterBytesOk(bytes) =>
+                                encoded.push(bytes)
+                        index = index + 1
+                    if encode_error.message.len() > 0
+                        WriterError(encode_error)
+                    else
+                        index = 0
+                        write_error = error_new(d"")
+                        while index < table.meta.columns.len() && write_error.message.len() == 0
+                            column = table.meta.columns.get(index)
+                            data_path = table_dir + "/default/" + column.name + ".d"
+                            bytes = encoded.get(index)
+                            if column.tag == TAG_STRING
+                                write_error = QdbStorageWriter.append_string(&data_path, &(table_dir + "/default/" + column.name + ".i"), row, &bytes)
+                            else
+                                write_error = QdbStorageWriter.append_fixed(&data_path, row, &bytes)
+                            index = index + 1
+                        if write_error.message.len() > 0
+                            WriterError(write_error)
+                        else
+                            QdbStorageWriter.publish_transaction(&table_dir, &table)
+
+static QdbStorageWriter.apply_defaults(table: &Table, values: &mut List[Scalar]) -> Error ! io, alloc
+    column_index = 0
+    while column_index < table.meta.columns.len()
+        column = table.meta.columns.get(column_index)
+        value = values.get(column_index)
+        if scalar_is_null(&value) && column.tag == TAG_LONG && column.name.eq(d"id") != 0
+            current = table.columns.get(column_index)
+            maximum = 0
+            row_index = 0
+            while row_index < current.len()
+                match current.get(row_index)
+                    Long(number) =>
+                        if number > maximum
+                            maximum = number
+                    _ => ()
+                row_index = row_index + 1
+            if maximum == 9223372036854775807
+                return error_new(d"bigserial id overflow")
+            values.set(column_index, Long(maximum + 1))
+        elsif scalar_is_null(&value) && column.tag == TAG_TIMESTAMP && QdbStorageWriter.timestamp_default_name(&column.name)
+            clock = Bytes.new(TIMESPEC_SIZE)
+            if clock_gettime_buf(CLOCK_REALTIME, &clock) < 0
+                return error_new(d"cannot read wall clock for timestamp default")
+            micros = clock.get_i64(TIMESPEC_OFF_SEC) * 1000000 + clock.get_i64(TIMESPEC_OFF_NSEC) / 1000
+            values.set(column_index, Timestamp(micros))
+        column_index = column_index + 1
+    error_new(d"")
+
+static QdbStorageWriter.timestamp_default_name(name: &String) -> Bool ! alloc
+    name.eq(d"applied_at") != 0 || (name.len() >= 3 && name.slice(name.len() - 3, name.len()).eq(d"_at") != 0)
+
+static QdbStorageWriter.supported_table(table: &Table, values: &List[Scalar]) -> Bool
+    if table.meta.partition_by != PARTITION_BY_NONE || table.meta.wal_enabled || table.meta.timestamp_index != -1 || table.txn.fixed_row_count != 0 || table.txn.partitions.len() != 0 || table.txn.symbol_counts.len() != 0 || values.len() != table.meta.columns.len()
+        return false
+    index = 0
+    supported = true
+    while index < table.meta.columns.len() && supported
+        tag = table.meta.columns.get(index).tag
+        if tag != TAG_BOOLEAN && tag != TAG_SHORT && tag != TAG_INT && tag != TAG_LONG && tag != TAG_DATE && tag != TAG_TIMESTAMP && tag != TAG_FLOAT && tag != TAG_DOUBLE && tag != TAG_STRING
+            supported = false
+        index = index + 1
+    supported
+
+static QdbStorageWriter.encode_value(tag: Int, value: &Scalar, name: &String) -> WriterBytesResult ! alloc
+    bytes = Bytes.new(0)
+    valid = true
+    if tag == TAG_BOOLEAN
+        bytes = Bytes.new(1)
+        match value
+            Boolean(boolean) =>
+                byte_value = if boolean
+                    1
+                else
+                    0
+                bytes.set_u8(0, byte_value)
+            _ =>
+                valid = false
+                0
+        0
+    elsif tag == TAG_SHORT
+        bytes = Bytes.new(2)
+        match value
+            Short(number) => bytes.set_u16(0, number)
+            Null =>
+                valid = false
+                0
+            _ =>
+                valid = false
+                0
+        0
+    elsif tag == TAG_INT
+        bytes = Bytes.new(4)
+        match value
+            IntValue(number) => bytes.set_u32(0, number)
+            Null => bytes.set_u32(0, INT_NULL)
+            _ =>
+                valid = false
+                0
+        0
+    elsif tag == TAG_LONG || tag == TAG_DATE || tag == TAG_TIMESTAMP
+        bytes = Bytes.new(8)
+        if tag == TAG_LONG
+            match value
+                Long(number) => bytes.set_i64(0, number)
+                Null => bytes.set_i64(0, LONG_NULL)
+                _ =>
+                    valid = false
+                    0
+        elsif tag == TAG_DATE
+            match value
+                Date(number) => bytes.set_i64(0, number)
+                Null => bytes.set_i64(0, LONG_NULL)
+                _ =>
+                    valid = false
+                    0
+        else
+            match value
+                Timestamp(number) => bytes.set_i64(0, number)
+                Null => bytes.set_i64(0, LONG_NULL)
+                _ =>
+                    valid = false
+                    0
+        0
+    elsif tag == TAG_FLOAT
+        bytes = Bytes.new(4)
+        match value
+            Float32(number) => bytes.set_u32(0, Float32Bits.from_f64(number).bits)
+            Null => bytes.set_u32(0, 2143289344)
+            _ =>
+                valid = false
+                0
+        0
+    elsif tag == TAG_DOUBLE
+        bytes = Bytes.new(8)
+        match value
+            Double(number) =>
+                text = number.to_str()
+                bytes.set_i64(0, str_to_f64_bits(&text))
+            Null =>
+                bytes.set_i64(0, 9221120237041090560)
+            _ =>
+                valid = false
+                0
+        0
+    elsif tag == TAG_STRING
+        match value
+            Null =>
+                bytes = Bytes.new(4)
+                bytes.set_u32(0, -1)
+            Text(text) =>
+                bytes = QdbStorageWriter.encode_string(&text)
+                0
+            _ =>
+                valid = false
+                0
+        0
+    else
+        valid = false
+        0
+    if valid
+        WriterBytesOk(bytes)
+    else
+        WriterBytesError(error_new("append value does not match " + type_name(tag) + " column `" + name + "`"))
+
+static QdbStorageWriter.encode_string(value: &String) -> Bytes ! alloc
+    units = 0
+    position = 0
+    while position < value.len()
+        code = QdbStorageWriter.next_codepoint(value, &mut position)
+        if code > 65535
+            units = units + 2
+        else
+            units = units + 1
+    bytes = QdbStorageCreate.zero_bytes(4 + units * 2)
+    bytes.set_u32(0, units)
+    cursor = 4
+    position = 0
+    while position < value.len()
+        code = QdbStorageWriter.next_codepoint(value, &mut position)
+        if code <= 65535
+            bytes.set_u16(cursor, code)
+            cursor = cursor + 2
+        else
+            scalar = code - 65536
+            high = 55296 + (scalar >> 10)
+            low = 56320 + (scalar & 1023)
+            bytes.set_u16(cursor, high)
+            bytes.set_u16(cursor + 2, low)
+            cursor = cursor + 4
+    bytes
+
+static QdbStorageWriter.next_codepoint(text: &String, position: &mut Int) -> Int
+    first = text.char(*position)
+    if first < 128
+        *position = *position + 1
+        first
+    elsif first < 224
+        second = text.char(*position + 1)
+        *position = *position + 2
+        ((first & 31) << 6) | (second & 63)
+    elsif first < 240
+        second = text.char(*position + 1)
+        third = text.char(*position + 2)
+        *position = *position + 3
+        ((first & 15) << 12) | ((second & 63) << 6) | (third & 63)
+    else
+        second = text.char(*position + 1)
+        third = text.char(*position + 2)
+        fourth = text.char(*position + 3)
+        *position = *position + 4
+        ((first & 7) << 18) | ((second & 63) << 12) | ((third & 63) << 6) | (fourth & 63)
+
+static QdbStorageWriter.append_fixed(path: &String, row: Int, value: &Bytes) -> Error ! io, alloc
+    width = value.len()
+    old_size = Path.new(path.dup()).size()
+    if old_size < 0 || old_size > TABLE_FILE_MAX_BYTES || row > (TABLE_FILE_MAX_BYTES - width) / width
+        return error_new("cannot append column file `" + path + "`: invalid size or row offset")
+    row_end = row * width + width
+    new_size = QdbStorageWriter.aligned_size(old_size, row_end)
+    match read_file_bytes(path, TABLE_FILE_MAX_BYTES)
+        FileBytesErr(code) => error_new("cannot read column file (code " + code.to_str() + ")")
+        FileBytesOk(old_bytes) =>
+            new_bytes = QdbStorageCreate.zero_bytes(new_size)
+            if old_bytes.len() > 0
+                new_bytes.copy(0, &old_bytes, 0, old_bytes.len())
+            new_bytes.copy(row * width, value, 0, width)
+            QdbStorageWriter.atomic_write(path, &new_bytes)
+
+static QdbStorageWriter.append_string(data_path: &String, index_path: &String, row: Int, value: &Bytes) -> Error ! io, alloc
+    old_data_size = Path.new(data_path.dup()).size()
+    old_index_size = Path.new(index_path.dup()).size()
+    if old_data_size < 0 || old_index_size < 0 || old_data_size > TABLE_FILE_MAX_BYTES || old_index_size > TABLE_FILE_MAX_BYTES || row > (TABLE_FILE_MAX_BYTES / 8) - 2
+        return error_new(d"cannot append STRING: invalid data or offset file size")
+    match read_file_bytes(data_path, TABLE_FILE_MAX_BYTES)
+        FileBytesErr(code) => error_new("cannot read STRING data file (code " + code.to_str() + ")")
+        FileBytesOk(old_data) => QdbStorageWriter.append_string_loaded(data_path, index_path, row, value, &old_data)
+
+static QdbStorageWriter.append_string_loaded(data_path: &String, index_path: &String, row: Int, value: &Bytes, old_data: &Bytes) -> Error ! io, alloc
+    match read_file_bytes(index_path, TABLE_FILE_MAX_BYTES)
+        FileBytesErr(code) => error_new("cannot read STRING offset file (code " + code.to_str() + ")")
+        FileBytesOk(old_index) =>
+            slot = row * 8
+            if slot + 8 > old_index.len()
+                error_new(d"STRING offset file is missing the current end offset")
+            else
+                start = old_index.get_i64(slot)
+                if start < 0 || start > old_data.len()
+                    error_new(d"STRING end offset is outside its data file")
+                else
+                    data_end = start + value.len()
+                    if data_end < start || data_end > TABLE_FILE_MAX_BYTES
+                        error_new(d"STRING data exceeds the supported file size")
+                    else
+                        new_data_size = QdbStorageWriter.aligned_size(old_data.len(), data_end)
+                        new_data = QdbStorageCreate.zero_bytes(new_data_size)
+                        if old_data.len() > 0
+                            new_data.copy(0, old_data, 0, old_data.len())
+                        if value.len() > 0
+                            new_data.copy(start, value, 0, value.len())
+                        new_index_size = QdbStorageWriter.aligned_size(old_index.len(), slot + 16)
+                        new_index = QdbStorageCreate.zero_bytes(new_index_size)
+                        new_index.copy(0, &old_index, 0, old_index.len())
+                        new_index.set_i64(slot + 8, data_end)
+                        data_error = QdbStorageWriter.atomic_write(data_path, &new_data)
+                        if data_error.message.len() > 0
+                            data_error
+                        else
+                            QdbStorageWriter.atomic_write(index_path, &new_index)
+
+static QdbStorageWriter.publish_transaction(table_dir: &String, table: &Table) -> WriterResult ! io, alloc
+    txn_path = table_dir + "/_txn"
+    match read_file_bytes(&txn_path, TABLE_FILE_MAX_BYTES)
+        FileBytesErr(code) => WriterError(error_new("cannot read _txn (code " + code.to_str() + ")"))
+        FileBytesOk(bytes) => QdbStorageWriter.publish_transaction_bytes(table_dir, &txn_path, table, &bytes)
+
+static QdbStorageWriter.publish_transaction_bytes(table_dir: &String, txn_path: &String, table: &Table, bytes: &Bytes) -> WriterResult ! io, alloc
+    version = table.txn.txn
+    if version < 0 || version == 9223372036854775807 || bytes.get_i64(0) != version
+        return WriterError(error_new(d"_txn changed or version is out of range"))
+    active_base = if (version & 1) == 0
+        CREATE_TX_BASE_A
+    else
+        CREATE_TX_BASE_B
+    inactive_base = if (version & 1) == 0
+        CREATE_TX_BASE_B
+    else
+        CREATE_TX_BASE_A
+    active_symbol_offset = if (version & 1) == 0
+        CREATE_TX_BASE_OFFSET_SYMBOLS_SIZE_A
+    else
+        CREATE_TX_BASE_OFFSET_SYMBOLS_SIZE_B
+    inactive_symbol_offset = if (version & 1) == 0
+        CREATE_TX_BASE_OFFSET_SYMBOLS_SIZE_B
+    else
+        CREATE_TX_BASE_OFFSET_SYMBOLS_SIZE_A
+    active_partition_offset = if (version & 1) == 0
+        CREATE_TX_BASE_OFFSET_PARTITIONS_SIZE_A
+    else
+        CREATE_TX_BASE_OFFSET_PARTITIONS_SIZE_B
+    inactive_partition_offset = if (version & 1) == 0
+        CREATE_TX_BASE_OFFSET_PARTITIONS_SIZE_B
+    else
+        CREATE_TX_BASE_OFFSET_PARTITIONS_SIZE_A
+    if bytes.get_u32(active_symbol_offset) != 0 || bytes.get_u32(active_partition_offset) != 0 || inactive_base + CREATE_TX_RECORD_SIZE > bytes.len()
+        return WriterError(error_new(d"append requires a valid empty-symbol NONE transaction layout"))
+    record = QdbStorageCreate.zero_bytes(CREATE_TX_RECORD_SIZE)
+    record.copy(0, bytes, active_base, CREATE_TX_RECORD_SIZE)
+    next_version = version + 1
+    record.set_i64(CREATE_TX_OFFSET_TXN, next_version)
+    record.set_i64(CREATE_TX_OFFSET_TRANSIENT_ROW_COUNT, table.txn.transient_row_count + 1)
+    updated = QdbStorageCreate.zero_bytes(bytes.len())
+    updated.copy(0, bytes, 0, bytes.len())
+    updated.copy(inactive_base, &record, 0, CREATE_TX_RECORD_SIZE)
+    updated.set_u32(inactive_symbol_offset, 0)
+    updated.set_u32(inactive_partition_offset, 0)
+    updated.set_i64(0, next_version)
+    txn_error = QdbStorageWriter.atomic_write(txn_path, &updated)
+    if txn_error.message.len() > 0
+        WriterError(txn_error)
+    elsif !QdbStorageWriter.is_rewrite_stage(table_dir) && QdbStorageCreate.sync_path(table_dir) != 0
+        WriterError(error_new(d"_txn published but table directory sync failed"))
+    else
+        WriterOk(0)
+
+static QdbStorageWriter.atomic_write(path: &String, bytes: &Bytes) -> Error ! io, alloc
+    temporary = path + ".qdb-sal-stage-" + uptime_ms().to_str()
+    if QdbStorageCreate.write_bytes(&temporary, bytes) < 0
+        return error_new(d"cannot write staged table file")
+    parent = Path.new(path.dup()).parent()
+    staged = QdbStorageWriter.is_rewrite_stage(path)
+    if !staged && QdbStorageCreate.sync_path(&parent) != 0
+        return error_new(d"cannot sync staged table file data")
+    old_name = QdbStorageCreate.path_buffer(&temporary)
+    new_name = QdbStorageCreate.path_buffer(path)
+    if syscall(NR_RENAME, old_name.ptr(), temporary.len(), new_name.ptr(), path.len(), 0, 0) < 0
+        error_new(d"cannot atomically publish table file")
+    elsif !staged && QdbStorageCreate.sync_path(&parent) != 0
+        error_new(d"table file published but parent directory sync failed")
+    else
+        error_new(d"")
+
+static QdbStorageWriter.is_rewrite_stage(path: &String) -> Bool ! alloc
+    if path.index_of(d"/.qdb-sal-rewrite-") >= 0
+        true
+    else
+        false
+
+static QdbStorageWriter.aligned_size(current: Int, required: Int) -> Int
+    size = if current > required
+        current
+    else
+        required
+    if size == 0
+        0
+    else
+        ((size + 4095) / 4096) * 4096

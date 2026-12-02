@@ -1,0 +1,50 @@
+{
+  "sql": "SELECT coalesce(jsonb_agg(t), '[]'::jsonb)::text FROM (SELECT * FROM people ORDER BY id) t",
+  "parameters": [],
+  "setup_sql": [
+    "CREATE TABLE people (id bigserial PRIMARY KEY, name text NOT NULL, role text NOT NULL DEFAULT 'reader')",
+    "INSERT INTO people (name) VALUES ('Ada')"
+  ],
+  "data_dir": "/home/jmdiez/Trabajo/demonodojo/questdb-sal/tests/fixtures/h1",
+  "sal_commit": "worktree",
+  "rust_commit": "19b5bae5a8f28e449bac880c99dd28ac51050553",
+  "fixture_manifest_sha256": "f9ef0155d91ebc3e64c04923cebc9e7b7caa1e86886b5415742a8d7249d01d2b",
+  "protocol": "PostgreSQL v3 simple-query; SQL response packets through ReadyForQuery",
+  "exact_packet_match": true,
+  "sal_packets": [
+    {
+      "kind": "T",
+      "body_hex": "0001746f5f6a736f6e620000000000000000000019ffffffffffff0000"
+    },
+    {
+      "kind": "D",
+      "body_hex": "0001000000275b7b226964223a312c226e616d65223a22416461222c22726f6c65223a22726561646572227d5d"
+    },
+    {
+      "kind": "C",
+      "body_hex": "53454c454354203100"
+    },
+    {
+      "kind": "Z",
+      "body_hex": "49"
+    }
+  ],
+  "rust_packets": [
+    {
+      "kind": "T",
+      "body_hex": "0001746f5f6a736f6e620000000000000000000019ffffffffffff0000"
+    },
+    {
+      "kind": "D",
+      "body_hex": "0001000000275b7b226964223a312c226e616d65223a22416461222c22726f6c65223a22726561646572227d5d"
+    },
+    {
+      "kind": "C",
+      "body_hex": "53454c454354203100"
+    },
+    {
+      "kind": "Z",
+      "body_hex": "49"
+    }
+  ]
+}

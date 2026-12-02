@@ -1,0 +1,238 @@
+{
+  "scenario": "BEGIN; UPDATE bench_cascade_parent SET b = 11 WHERE id = 1; ROLLBACK",
+  "queries_per_operation": 1,
+  "setup_sql": [
+    "CREATE TABLE bench_cascade_parent (id int, a int, b int)",
+    "ALTER TABLE bench_cascade_parent ADD CONSTRAINT bench_cascade_parent_pk PRIMARY KEY (a, b)",
+    "INSERT INTO bench_cascade_parent VALUES (1, 1, 10)",
+    "CREATE TABLE bench_cascade_child (id int, x int, y int)",
+    "ALTER TABLE bench_cascade_child ADD CONSTRAINT bench_cascade_child_pk PRIMARY KEY (x, y)",
+    "ALTER TABLE bench_cascade_child ADD CONSTRAINT bench_cascade_child_fk FOREIGN KEY (x, y) REFERENCES bench_cascade_parent(a, b) ON DELETE CASCADE ON UPDATE CASCADE",
+    "INSERT INTO bench_cascade_child VALUES (10, 1, 10)",
+    "CREATE TABLE bench_cascade_grandchild (id int, u int, v int)",
+    "ALTER TABLE bench_cascade_grandchild ADD CONSTRAINT bench_cascade_grandchild_fk FOREIGN KEY (u, v) REFERENCES bench_cascade_child(x, y) ON DELETE CASCADE ON UPDATE CASCADE",
+    "INSERT INTO bench_cascade_grandchild VALUES (100, 1, 10)"
+  ],
+  "parameters": [],
+  "fixture": "/home/jmdiez/Trabajo/demonodojo/questdb-sal/tests/fixtures/h1",
+  "data_isolation": "separate temporary fixture copies for SAL and Rust; source fixture is read-only",
+  "host": "Linux-7.0.0-43-generic-x86_64-desconocido-with-glibc2.43",
+  "sal_commit": "worktree",
+  "rust_commit": "6d7ff0e5f46c3a641ce6048f810af1c05c2fc08c",
+  "repetitions": 5,
+  "iterations_per_repetition": 10,
+  "warmup_repetitions": 1,
+  "protocol": "simple",
+  "measurement": "single persistent loopback PostgreSQL v3 connection; request-to-ReadyForQuery latency; SQL scenario in `scenario`",
+  "sal": {
+    "warmup_queries": 10,
+    "repetitions": [
+      {
+        "latency_ms": [
+          211.68589,
+          210.038215,
+          221.095217,
+          208.903387,
+          208.986505,
+          218.035255,
+          220.021081,
+          222.933161,
+          219.953842,
+          221.997623
+        ],
+        "elapsed_seconds": 2.163692713,
+        "throughput_ops_per_second": 4.621728372017676
+      },
+      {
+        "latency_ms": [
+          230.004703,
+          232.0237,
+          233.082123,
+          232.893634,
+          243.953029,
+          238.020145,
+          236.053328,
+          240.908498,
+          244.023682,
+          250.965856
+        ],
+        "elapsed_seconds": 2.381978156,
+        "throughput_ops_per_second": 4.198191312044928
+      },
+      {
+        "latency_ms": [
+          252.132084,
+          250.933381,
+          252.087442,
+          253.877967,
+          258.953989,
+          258.043262,
+          259.943963,
+          261.047482,
+          260.933048,
+          262.07277
+        ],
+        "elapsed_seconds": 2.57007034,
+        "throughput_ops_per_second": 3.890944089880435
+      },
+      {
+        "latency_ms": [
+          267.952892,
+          268.988657,
+          272.970575,
+          275.059889,
+          270.925988,
+          277.176089,
+          279.849715,
+          281.137726,
+          284.861506,
+          293.015374
+        ],
+        "elapsed_seconds": 2.771983457,
+        "throughput_ops_per_second": 3.607525136828405
+      },
+      {
+        "latency_ms": [
+          284.110242,
+          288.902599,
+          287.917893,
+          285.019626,
+          304.038446,
+          279.262664,
+          278.790221,
+          280.843689,
+          284.1243,
+          281.924239
+        ],
+        "elapsed_seconds": 2.854974695,
+        "throughput_ops_per_second": 3.5026580156781386
+      }
+    ],
+    "latency_ms_p50": 258.4986255,
+    "latency_ms_p99": 298.63714072,
+    "latency_ms_min": 208.903387,
+    "latency_ms_max": 304.038446,
+    "latency_ms_stdev": 26.306534899605825,
+    "throughput_ops_per_second_median": 3.890944089880435,
+    "resources_before": {
+      "rss_kib_current": 22116,
+      "rss_kib_peak": 22116,
+      "cpu_seconds": 0.22,
+      "read_bytes": 0,
+      "write_bytes": 0
+    },
+    "resources_after": {
+      "rss_kib_current": 104528,
+      "rss_kib_peak": 104528,
+      "cpu_seconds": 2.32,
+      "read_bytes": 0,
+      "write_bytes": 0
+    }
+  },
+  "rust": {
+    "warmup_queries": 10,
+    "repetitions": [
+      {
+        "latency_ms": [
+          43.442684,
+          43.878658,
+          42.979397,
+          44.147718,
+          43.148884,
+          43.820721,
+          43.016491,
+          43.026318,
+          43.97626,
+          43.19348
+        ],
+        "elapsed_seconds": 0.434657037,
+        "throughput_ops_per_second": 23.006644661777326
+      },
+      {
+        "latency_ms": [
+          43.67105,
+          43.127528,
+          42.895883,
+          43.087728,
+          42.985545,
+          42.850041,
+          43.202549,
+          42.90745,
+          43.138283,
+          44.008676
+        ],
+        "elapsed_seconds": 0.431897847,
+        "throughput_ops_per_second": 23.153623176084043
+      },
+      {
+        "latency_ms": [
+          43.941019,
+          43.851294,
+          43.021186,
+          43.342595,
+          43.618081,
+          43.112548,
+          42.934859,
+          42.901562,
+          43.157835,
+          43.012645
+        ],
+        "elapsed_seconds": 0.4329163,
+        "throughput_ops_per_second": 23.099153346732383
+      },
+      {
+        "latency_ms": [
+          42.920803,
+          42.979879,
+          43.980916,
+          43.004449,
+          43.061195,
+          44.036707,
+          43.96278,
+          43.939659,
+          43.11129,
+          42.9712
+        ],
+        "elapsed_seconds": 0.433999176,
+        "throughput_ops_per_second": 23.04151840140821
+      },
+      {
+        "latency_ms": [
+          43.956146,
+          43.994596,
+          43.05753,
+          42.977881,
+          43.969457,
+          42.885824,
+          43.282643,
+          43.907162,
+          42.902395,
+          42.969512
+        ],
+        "elapsed_seconds": 0.433931209,
+        "throughput_ops_per_second": 23.04512741327163
+      }
+    ],
+    "latency_ms_p50": 43.1329055,
+    "latency_ms_p99": 44.09332261,
+    "latency_ms_min": 42.850041,
+    "latency_ms_max": 44.147718,
+    "latency_ms_stdev": 0.43814969252907277,
+    "throughput_ops_per_second_median": 23.04512741327163,
+    "resources_before": {
+      "rss_kib_current": 6184,
+      "rss_kib_peak": 6184,
+      "cpu_seconds": 0.1,
+      "read_bytes": 0,
+      "write_bytes": 0
+    },
+    "resources_after": {
+      "rss_kib_current": 6184,
+      "rss_kib_peak": 6184,
+      "cpu_seconds": 0.23,
+      "read_bytes": 0,
+      "write_bytes": 0
+    }
+  },
+  "questdb_10_1_0": "not run; no QuestDB process configured for this scenario"
+}

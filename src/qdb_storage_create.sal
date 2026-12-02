@@ -1,0 +1,372 @@
+import "qdb_column_definition.sal"
+import "qdb_storage_meta.sal"
+import "io/abi.sal"
+import "io/fs.sal"
+import "io/io.sal"
+import "io/process.sal"
+import "io/time.sal"
+
+struct QdbStorageCreate
+    marker: Int
+
+enum CreateBytesResult
+    CreateBytesOk(Bytes)
+    CreateBytesErr(Error)
+
+enum CreateResult
+    ErrorResultOk(Int)
+    ErrorResultErr(Error)
+
+META_SIZE = 4096
+CREATE_TXN_SIZE = 4096
+CREATE_TX_BASE_OFFSET_VERSION = 0
+CREATE_TX_BASE_OFFSET_A = 8
+CREATE_TX_BASE_OFFSET_SYMBOLS_SIZE_A = 12
+CREATE_TX_BASE_OFFSET_PARTITIONS_SIZE_A = 16
+CREATE_TX_BASE_OFFSET_B = 32
+CREATE_TX_BASE_OFFSET_SYMBOLS_SIZE_B = 36
+CREATE_TX_BASE_OFFSET_PARTITIONS_SIZE_B = 40
+CREATE_TX_BASE_A = 64
+CREATE_TX_RECORD_SIZE = 136
+CREATE_TX_BASE_B = CREATE_TX_BASE_A + CREATE_TX_RECORD_SIZE
+CREATE_TX_OFFSET_TXN = 0
+CREATE_TX_OFFSET_TRANSIENT_ROW_COUNT = 8
+CREATE_TX_OFFSET_FIXED_ROW_COUNT = 16
+CREATE_TX_OFFSET_MIN_TIMESTAMP = 24
+CREATE_TX_OFFSET_MAX_TIMESTAMP = 32
+CREATE_TX_OFFSET_STRUCTURE_VERSION = 40
+CREATE_TX_OFFSET_DATA_VERSION = 48
+CREATE_TX_OFFSET_PARTITION_TABLE_VERSION = 56
+CREATE_TX_OFFSET_MAP_WRITER_COUNT = 128
+CREATE_TX_OFFSET_PARTITION_SIZE = 132
+CREATE_TX_OFFSET_SEQUENCE_TXN = 72
+CREATE_TX_OFFSET_TXN_CHECKSUM = 80
+CREATE_TX_OFFSET_LAG_TXN_COUNT = 84
+CREATE_TX_OFFSET_LAG_ROW_COUNT = 88
+CREATE_TX_OFFSET_O3_MAX_TIMESTAMP = 92
+CREATE_TX_OFFSET_O3_MIN_TIMESTAMP = 100
+CREATE_TX_EMPTY_RECORD_CHECKSUM = 28629150
+
+static QdbStorageCreate.metadata(table_id: Int, columns: &List[QdbColumnDefinition]) -> CreateBytesResult ! alloc
+    if table_id < 0
+        return CreateBytesErr(error_new(d"negative QuestDB table id"))
+    if !QdbStorageCreate.valid_columns(columns)
+        return CreateBytesErr(error_new(d"invalid native column definitions"))
+    if columns.len() > (9223372036854775807 - 128) / META_COLUMN_DATA_SIZE
+        return CreateBytesErr(error_new(d"_meta column records exceed the supported size"))
+
+    names_offset = META_OFFSET_COLUMN_TYPES + columns.len() * META_COLUMN_DATA_SIZE
+    index = 0
+    while index < columns.len()
+        column = columns.get(index)
+        if names_offset > 9223372036854775807 - 4 - column.name.len() * 2
+            return CreateBytesErr(error_new(d"_meta column names exceed the supported size"))
+        names_offset = names_offset + 4 + column.name.len() * 2
+        index = index + 1
+
+    size = names_offset
+    if size < META_SIZE
+        size = META_SIZE
+    bytes = QdbStorageCreate.zero_bytes(size)
+    bytes.set_u32(META_OFFSET_COUNT, columns.len())
+    bytes.set_u32(META_OFFSET_PARTITION_BY, PARTITION_BY_NONE)
+    bytes.set_u32(META_OFFSET_TIMESTAMP_INDEX, -1)
+    bytes.set_u32(META_OFFSET_VERSION, METADATA_VERSION_10_1_0)
+    bytes.set_u32(META_OFFSET_TABLE_ID, table_id)
+    bytes.set_u32(20, 500000)
+    bytes.set_i64(24, 600000000)
+    bytes.set_i64(32, 0)
+    bytes.set_u8(META_OFFSET_WAL_ENABLED, 0)
+    minor_version = (2 << 16) | ((37 * columns.len()) & 65535)
+    bytes.set_u32(41, minor_version)
+
+    names_cursor = META_OFFSET_COLUMN_TYPES + columns.len() * META_COLUMN_DATA_SIZE
+    index = 0
+    while index < columns.len()
+        column = columns.get(index)
+        record_offset = META_OFFSET_COLUMN_TYPES + index * META_COLUMN_DATA_SIZE
+        bytes.set_u32(record_offset, column.type_tag)
+        bytes.set_i64(record_offset + 4, 0)
+        bytes.set_u32(record_offset + 12, 0)
+        bytes.set_u32(record_offset + 16, 0)
+        bytes.set_u32(record_offset + 20, 0)
+        bytes.set_u32(names_cursor, column.name.len())
+        names_cursor = names_cursor + 4
+        name_index = 0
+        while name_index < column.name.len()
+            bytes.set_u16(names_cursor + name_index * 2, column.name.char(name_index))
+            name_index = name_index + 1
+        names_cursor = names_cursor + column.name.len() * 2
+        index = index + 1
+    CreateBytesOk(bytes)
+
+# Publish an empty native NONE table. A catalog lock is acquired with mkdir;
+# files are staged under db and only become visible after sync and atomic rename.
+static QdbStorageCreate.create(data_dir: &String, table_name: &String, columns: &List[QdbColumnDefinition]) -> CreateResult ! io, alloc
+    if !QdbStorageCreate.valid_name(table_name)
+        return ErrorResultErr(error_new(d"invalid table name"))
+    if !QdbStorageCreate.valid_columns(columns)
+        return ErrorResultErr(error_new(d"invalid native column definitions"))
+    db_dir = data_dir + "/db"
+    db_path = Path.new(db_dir)
+    if db_path.mkdir_p() < 0 && db_path.is_dir() == 0
+        return ErrorResultErr(error_new(d"cannot create database directory"))
+    lock_path = db_dir + "/.qdb-sal-create.lock"
+    if QdbStorageCreate.acquire_lock_dir(&lock_path) < 0
+        return ErrorResultErr(error_new(d"table catalog is locked; remove stale .qdb-sal-create.lock only after confirming no server is writing"))
+    result = QdbStorageCreate.create_locked(&db_dir, table_name, columns)
+    if QdbStorageCreate.remove_lock_dir(&lock_path) != 0
+        ErrorResultErr(error_new(d"table operation finished but catalog lock cleanup failed; remove stale .qdb-sal-create.lock only after confirming no server is writing"))
+    else
+        result
+
+static QdbStorageCreate.create_locked(db_dir: &String, table_name: &String, columns: &List[QdbColumnDefinition]) -> CreateResult ! io, alloc
+    destination = db_dir + "/" + table_name
+    if Path.new(destination).is_dir() != 0 || Path.new(destination + "/_meta").size() >= 0
+        return ErrorResultErr(error_new("table `" + table_name + "` already exists"))
+    table_id = QdbStorageCreate.next_table_id(db_dir)
+    if table_id < 0
+        return ErrorResultErr(error_new(d"cannot determine next QuestDB table id"))
+    nonce = uptime_ms()
+    stage = db_dir + "/.qdb-sal-create-" + nonce.to_str()
+    if Path.new(stage).mkdir() < 0
+        return ErrorResultErr(error_new(d"cannot create table staging directory"))
+    write_result = QdbStorageCreate.write_table(&stage, table_name, table_id, columns)
+    match write_result
+        ErrorResultErr(err) => ErrorResultErr(err)
+        ErrorResultOk(_) =>
+            sync_result = QdbStorageCreate.sync_path(&stage)
+            if sync_result < 0
+                ErrorResultErr(error_new(d"cannot sync staged QuestDB table"))
+            else
+                old_buf = QdbStorageCreate.path_buffer(&stage)
+                new_buf = QdbStorageCreate.path_buffer(&destination)
+                if syscall(NR_RENAME, old_buf.ptr(), stage.len(), new_buf.ptr(), destination.len(), 0, 0) < 0
+                    ErrorResultErr(error_new(d"cannot atomically publish QuestDB table"))
+                elsif QdbStorageCreate.sync_path(db_dir) < 0
+                    ErrorResultErr(error_new(d"table published but database directory sync failed"))
+                else
+                    ErrorResultOk(0)
+
+static QdbStorageCreate.write_table(dir: &String, table_name: &String, table_id: Int, columns: &List[QdbColumnDefinition]) -> CreateResult ! io, alloc
+    meta = QdbStorageCreate.metadata(table_id, columns)
+    match meta
+        CreateBytesErr(err) => ErrorResultErr(err)
+        CreateBytesOk(meta_bytes) =>
+            txn_bytes = QdbStorageCreate.transaction()
+            cv_bytes = QdbStorageCreate.zero_bytes(META_SIZE)
+            todo_bytes = QdbStorageCreate.zero_bytes(40)
+            name_bytes = QdbStorageCreate.table_name_bytes(table_name)
+            if QdbStorageCreate.write_bytes(&(dir + "/_meta"), &meta_bytes) < 0 || QdbStorageCreate.write_bytes(&(dir + "/_txn"), &txn_bytes) < 0 || QdbStorageCreate.write_bytes(&(dir + "/_cv"), &cv_bytes) < 0 || QdbStorageCreate.write_bytes(&(dir + "/_todo_"), &todo_bytes) < 0 || QdbStorageCreate.write_bytes(&(dir + "/_name"), &name_bytes) < 0
+                return ErrorResultErr(error_new(d"cannot write staged QuestDB table metadata"))
+            if QdbStorageCreate.sync_path(&(dir + "/_meta")) < 0 || QdbStorageCreate.sync_path(&(dir + "/_txn")) < 0 || QdbStorageCreate.sync_path(&(dir + "/_cv")) < 0 || QdbStorageCreate.sync_path(&(dir + "/_todo_")) < 0 || QdbStorageCreate.sync_path(&(dir + "/_name")) < 0
+                return ErrorResultErr(error_new(d"cannot sync staged QuestDB table metadata"))
+            partition = dir + "/default"
+            if Path.new(partition).mkdir() < 0
+                return ErrorResultErr(error_new(d"cannot create staged default partition"))
+            index = 0
+            while index < columns.len()
+                column = columns.get(index)
+                data_path = partition + "/" + column.name + ".d"
+                empty = Bytes.new(0)
+                if QdbStorageCreate.write_bytes(&data_path, &empty) < 0
+                    return ErrorResultErr(error_new(d"cannot create staged column file"))
+                if column.type_tag == TAG_STRING
+                    index_bytes = QdbStorageCreate.zero_bytes(8)
+                    if QdbStorageCreate.write_bytes(&(partition + "/" + column.name + ".i"), &index_bytes) < 0
+                        return ErrorResultErr(error_new(d"cannot create staged STRING index file"))
+                elsif column.type_tag == TAG_VARCHAR
+                    index_bytes = QdbStorageCreate.zero_bytes(0)
+                    if QdbStorageCreate.write_bytes(&(partition + "/" + column.name + ".i"), &index_bytes) < 0
+                        return ErrorResultErr(error_new(d"cannot create staged VARCHAR index file"))
+                index = index + 1
+            index = 0
+            while index < columns.len()
+                column = columns.get(index)
+                if QdbStorageCreate.sync_path(&(partition + "/" + column.name + ".d")) < 0
+                    return ErrorResultErr(error_new(d"cannot sync staged column file"))
+                if column.type_tag == TAG_STRING || column.type_tag == TAG_VARCHAR
+                    if QdbStorageCreate.sync_path(&(partition + "/" + column.name + ".i")) < 0
+                        return ErrorResultErr(error_new(d"cannot sync staged column index file"))
+                index = index + 1
+            if QdbStorageCreate.sync_path(&partition) < 0
+                ErrorResultErr(error_new(d"cannot sync staged partition directory"))
+            else
+                ErrorResultOk(0)
+
+static QdbStorageCreate.valid_name(name: &String) -> Bool
+    if name.len() < 1 || name.len() > 255 || !qdb_column_name_start(name.char(0))
+        return false
+    index = 1
+    valid = true
+    while index < name.len() && valid
+        if !qdb_column_name_continue(name.char(index))
+            valid = false
+        index = index + 1
+    valid
+
+static QdbStorageCreate.zero_bytes(size: Int) -> Bytes ! alloc
+    bytes = Bytes.new(size)
+    index = 0
+    while index < size
+        bytes.set_u8(index, 0)
+        index = index + 1
+    bytes
+
+static QdbStorageCreate.path_buffer(path: &String) -> Bytes ! alloc
+    bytes = Bytes.new(path.len() + 1)
+    bytes.write_str(0, path)
+    bytes
+
+static QdbStorageCreate.write_bytes(path: &String, bytes: &Bytes) -> Int ! io, alloc
+    path_bytes = QdbStorageCreate.path_buffer(path)
+    fd = open_flags(path_bytes.ptr(), path.len(), O_WRONLY + O_CREAT + O_EXCL)
+    if fd < 0
+        fd
+    else
+        position = 0
+        while position < bytes.len()
+            written = Fd.new(fd).write(bytes.ptr() + position, bytes.len() - position)
+            if written <= 0
+                Fd.new(fd).close()
+                return -1
+            position = position + written
+        Fd.new(fd).close()
+        position
+
+# Invoke coreutils sync through a fixed shell program; the path is passed as $1,
+# never interpolated into shell source. A missing sync utility fails closed.
+static QdbStorageCreate.sync_path(path: &String) -> Int ! io, alloc
+    pid = spawn_io_5(&d"/bin/sh", &d"-c", &d"sync -f -- \"$1\"", &d"qdb-sal-sync", path, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+    if pid < 0
+        -1
+    else
+        status = wait_pid(pid)
+        Wait.from_raw(status).exit_code()
+
+static QdbStorageCreate.remove_lock_dir(path: &String) -> Int ! io, alloc
+    pid = spawn_io_5(&d"/bin/sh", &d"-c", &d"rmdir -- \"$1\"", &d"qdb-sal-rmdir", path, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, SPAWN_FD_CLOSED, 0)
+    if pid < 0
+        -1
+    else
+        status = wait_pid(pid)
+        Wait.from_raw(status).exit_code()
+
+static QdbStorageCreate.acquire_lock_dir(path: &String) -> Int ! io, alloc
+    lock_dir = Path.new(path.dup())
+    attempts = 0
+    while attempts < 3000
+        result = lock_dir.mkdir()
+        if result == 0
+            return 0
+        if lock_dir.is_dir() == 0
+            return result
+        sleep_ms(10)
+        attempts = attempts + 1
+    -17
+
+static QdbStorageCreate.table_name_bytes(name: &String) -> Bytes ! alloc
+    bytes = Bytes.new(5 + name.len() * 2)
+    bytes.set_u32(0, name.len())
+    index = 0
+    while index < name.len()
+        bytes.set_u16(4 + index * 2, name.char(index))
+        index = index + 1
+    bytes.set_u8(4 + name.len() * 2, 0)
+    bytes
+
+static QdbStorageCreate.next_table_id(db_dir: &String) -> Int ! io, alloc
+    path_bytes = QdbStorageCreate.path_buffer(db_dir)
+    fd = open_flags(path_bytes.ptr(), db_dir.len(), O_RDONLY)
+    if fd < 0
+        return -1
+    entries = Bytes.new(DIRENT_SIZE * 128)
+    length = getdents_fd(fd, entries.ptr(), entries.len())
+    if length < 0
+        Fd.new(fd).close()
+        return -1
+    maximum = -1
+    while length > 0
+        offset = 0
+        while offset + DIRENT_SIZE <= length
+            if entries.get_u8(offset + DIRENT_OFF_FILE_TYPE) == FT_DIR
+                name_len = entries.get_u8(offset + DIRENT_OFF_NAME_LEN)
+                if name_len > 0 && name_len < 256
+                    name = d""
+                    index = 0
+                    while index < name_len
+                        name = name + utf8_codepoint_string(entries.get_u8(offset + DIRENT_OFF_NAME + index))
+                        index = index + 1
+                    if name.eq(d".") == 0 && name.eq(d"..") == 0 && name.index_of(d".qdb-sal-create-") != 0
+                        meta_path = db_dir + "/" + name + "/_meta"
+                        meta_path_bytes = QdbStorageCreate.path_buffer(&meta_path)
+                        meta_fd = open_flags(meta_path_bytes.ptr(), meta_path.len(), O_RDONLY)
+                        if meta_fd >= 0
+                            header = Bytes.new(20)
+                            count = Fd.new(meta_fd).read(header.ptr(), 20)
+                            Fd.new(meta_fd).close()
+                            if count == 20
+                                id_field = read_i32(&header, 16)
+                                id = id_field.value
+                                if id > maximum
+                                    maximum = id
+            offset = offset + DIRENT_SIZE
+        length = getdents_fd(fd, entries.ptr(), entries.len())
+    Fd.new(fd).close()
+    if length < 0
+        return -1
+    if maximum == 2147483647
+        -1
+    else
+        maximum + 1
+
+static QdbStorageCreate.transaction() -> Bytes ! alloc
+    bytes = QdbStorageCreate.zero_bytes(CREATE_TXN_SIZE)
+    bytes.set_i64(CREATE_TX_BASE_OFFSET_VERSION, 0)
+    bytes.set_u32(CREATE_TX_BASE_OFFSET_A, CREATE_TX_BASE_A)
+    bytes.set_u32(CREATE_TX_BASE_OFFSET_SYMBOLS_SIZE_A, 0)
+    bytes.set_u32(CREATE_TX_BASE_OFFSET_PARTITIONS_SIZE_A, 0)
+    bytes.set_u32(CREATE_TX_BASE_OFFSET_B, CREATE_TX_BASE_B)
+    bytes.set_u32(CREATE_TX_BASE_OFFSET_SYMBOLS_SIZE_B, 0)
+    bytes.set_u32(CREATE_TX_BASE_OFFSET_PARTITIONS_SIZE_B, 0)
+    bytes = QdbStorageCreate.txn_record(bytes, CREATE_TX_BASE_A)
+    bytes = QdbStorageCreate.txn_record(bytes, CREATE_TX_BASE_B)
+    bytes
+
+static QdbStorageCreate.valid_columns(columns: &List[QdbColumnDefinition]) -> Bool ! alloc
+    if columns.len() == 0
+        return false
+    index = 0
+    valid = true
+    seen_names = d"|"
+    while index < columns.len() && valid
+        column = columns.get(index)
+        if !column.valid()
+            valid = false
+        else
+            name_marker = "|" + column.name + "|"
+            if seen_names.index_of(&name_marker) >= 0
+                valid = false
+            else
+                seen_names = seen_names + column.name + "|"
+        index = index + 1
+    valid
+
+static QdbStorageCreate.txn_record(bytes: Bytes, base: Int) -> Bytes
+    bytes.set_i64(base + CREATE_TX_OFFSET_TXN, 0)
+    bytes.set_i64(base + CREATE_TX_OFFSET_TRANSIENT_ROW_COUNT, 0)
+    bytes.set_i64(base + CREATE_TX_OFFSET_FIXED_ROW_COUNT, 0)
+    bytes.set_i64(base + CREATE_TX_OFFSET_MIN_TIMESTAMP, 9223372036854775807)
+    bytes.set_i64(base + CREATE_TX_OFFSET_MAX_TIMESTAMP, LONG_NULL)
+    bytes.set_i64(base + CREATE_TX_OFFSET_STRUCTURE_VERSION, 0)
+    bytes.set_i64(base + CREATE_TX_OFFSET_DATA_VERSION, 0)
+    bytes.set_i64(base + CREATE_TX_OFFSET_PARTITION_TABLE_VERSION, 0)
+    bytes.set_u32(base + CREATE_TX_OFFSET_MAP_WRITER_COUNT, 0)
+    bytes.set_u32(base + CREATE_TX_OFFSET_PARTITION_SIZE, 0)
+    bytes.set_i64(base + CREATE_TX_OFFSET_SEQUENCE_TXN, 0)
+    bytes.set_u32(base + CREATE_TX_OFFSET_TXN_CHECKSUM, CREATE_TX_EMPTY_RECORD_CHECKSUM)
+    bytes.set_u32(base + CREATE_TX_OFFSET_LAG_TXN_COUNT, 0)
+    bytes.set_u32(base + CREATE_TX_OFFSET_LAG_ROW_COUNT, 0)
+    bytes.set_i64(base + CREATE_TX_OFFSET_O3_MAX_TIMESTAMP, 9223372036854775807)
+    bytes.set_i64(base + CREATE_TX_OFFSET_O3_MIN_TIMESTAMP, LONG_NULL)
+    bytes

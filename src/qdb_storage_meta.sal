@@ -77,12 +77,12 @@ fn read_utf16(bytes: &Bytes, offset: Int) -> ReadText ! alloc
                         valid = false
                     else
                         codepoint = 65536 + (unit - 55296) * 1024 + (low - 56320)
-                        text = text + String.from_char(codepoint)
+                        text = text + utf8_codepoint_string(codepoint)
                         index = index + 2
             elsif unit >= 56320 && unit <= 57343
                 valid = false
             else
-                text = text + String.from_char(unit)
+                text = text + utf8_codepoint_string(unit)
                 index = index + 1
         if !valid
             ReadText(d"", 0, -4)

@@ -1,0 +1,39 @@
+import "io/fs.sal"
+import "io/time.sal"
+import "../src/qdb_database_publish.sal"
+import "../src/qdb_storage_writer.sal"
+
+fn main() -> Int ! io, alloc
+    root = "/tmp/qdb-sal-database-recovery-" + uptime_ms().to_str()
+    if Path.new(root.clone()).mkdir() < 0
+        return 1
+    old = root + "/.qdb-sal-db-old"
+    new = root + "/.qdb-sal-db-new"
+    database = root + "/db"
+    if Path.new(old.clone()).mkdir() < 0 || Path.new(new.clone()).mkdir() < 0
+        QdbStorageWriter.remove_tree(&root)
+        return 2
+    if QdbDatabasePublish.recover(&root) < 0 || Path.new(database.clone()).is_dir() == 0 || Path.new(new.clone()).is_dir() != 0
+        QdbStorageWriter.remove_tree(&root)
+        return 3
+    if Path.new(old.clone()).mkdir() < 0
+        QdbStorageWriter.remove_tree(&root)
+        return 4
+    if QdbDatabasePublish.recover(&root) < 0 || Path.new(old.clone()).is_dir() != 0 || Path.new(database.clone()).is_dir() == 0
+        QdbStorageWriter.remove_tree(&root)
+        return 5
+    if Path.new(new.clone()).mkdir() < 0
+        QdbStorageWriter.remove_tree(&root)
+        return 6
+    if QdbDatabasePublish.recover(&root) < 0 || Path.new(new.clone()).is_dir() != 0 || Path.new(database.clone()).is_dir() == 0
+        QdbStorageWriter.remove_tree(&root)
+        return 7
+    if QdbStorageWriter.remove_tree(&database) < 0 || Path.new(new.clone()).mkdir() < 0
+        QdbStorageWriter.remove_tree(&root)
+        return 8
+    if QdbDatabasePublish.recover(&root) >= 0 || Path.new(new.clone()).is_dir() == 0 || Path.new(database.clone()).is_dir() != 0
+        QdbStorageWriter.remove_tree(&root)
+        return 9
+    if QdbStorageWriter.remove_tree(&root) < 0
+        return 10
+    0

@@ -1,0 +1,94 @@
+import "../src/qdb_sql_drop.sal"
+import "../src/qdb_sql_create.sal"
+import "../src/qdb_column_definition.sal"
+import "../src/qdb_storage_create.sal"
+import "../src/qdb_storage_writer.sal"
+import "io/fs.sal"
+import "io/time.sal"
+import "io/io.sal"
+
+fn main() -> Int ! io, alloc
+    parsed = match QdbSqlDrop.parse(&d" DROP TABLE IF EXISTS Posts; ")
+        SqlDropParsed(table, if_exists) =>
+            if table.eq(&d"posts") != 0 && if_exists
+                0
+            else
+                1
+        _ => 2
+    if parsed != 0
+        return parsed
+    plain = match QdbSqlDrop.parse(&d"drop table Posts")
+        SqlDropParsed(table, if_exists) =>
+            if table.eq(&d"posts") != 0 && !if_exists
+                0
+            else
+                3
+        _ => 4
+    if plain != 0
+        return plain
+    malformed = match QdbSqlDrop.parse(&d"DROP TABLE IF posts")
+        SqlDropError(_) => 0
+        _ => 5
+    if malformed != 0
+        return malformed
+    clause = match QdbSqlDrop.parse(&d"DROP TABLE posts CASCADE")
+        SqlDropError(_) => 0
+        _ => 6
+    if clause != 0
+        return clause
+    other = match QdbSqlDrop.parse(&d"SELECT id FROM posts")
+        SqlDropNotDrop => 0
+        _ => 7
+    if other != 0
+        return other
+    create_parse = match QdbSqlCreate.parse(&d"CREATE TABLE items (id BIGINT, note TEXT, score INT)")
+        SqlCreateParsed(name, definitions, _) =>
+            if name.eq(&d"items") != 0 && definitions.len() == 3 && QdbStorageCreate.valid_columns(&definitions) && definitions.get(0).name.eq(&d"id") != 0 && definitions.get(0).type_tag == TAG_LONG && definitions.get(1).name.eq(&d"note") != 0 && definitions.get(1).type_tag == TAG_STRING && definitions.get(2).name.eq(&d"score") != 0 && definitions.get(2).type_tag == TAG_INT
+                0
+            else
+                17
+        _ => 18
+    if create_parse != 0
+        return create_parse
+    create_not_drop = match QdbSqlDrop.parse(&d"CREATE TABLE items (id BIGINT, note TEXT, score INT)")
+        SqlDropNotDrop => 0
+        _ => 19
+    if create_not_drop != 0
+        return create_not_drop
+    data_dir = "/tmp/questdb-sal-drop-test-" + uptime_ms().to_str()
+    if Path.new(data_dir).mkdir() < 0
+        return 8
+    no_database = QdbStorageWriter.drop_table(&data_dir, &d"posts", true)
+    if no_database.message.len() != 0
+        return 16
+    columns = List.new[QdbColumnDefinition]()
+    columns.push(QdbColumnDefinition(d"id", TAG_LONG))
+    created = match QdbStorageCreate.create(&data_dir, &d"posts", &columns)
+        ErrorResultOk(_) => 0
+        ErrorResultErr(_) => 9
+    if created != 0
+        return created
+    values = List.new[Scalar]()
+    values.push(Long(42))
+    appended = match QdbStorageWriter.append_row(&data_dir, &d"posts", &values)
+        WriterOk(_) => 0
+        WriterError(_) => 10
+    if appended != 0
+        return appended
+    dropped = QdbStorageWriter.drop_table(&data_dir, &d"posts", false)
+    if dropped.message.len() != 0 || Path.new(data_dir + "/db/posts").is_dir() != 0
+        return 11
+    repeated = QdbStorageWriter.drop_table(&data_dir, &d"posts", true)
+    if repeated.message.len() != 0
+        return 12
+    missing = QdbStorageWriter.drop_table(&data_dir, &d"posts", false)
+    if missing.message.len() == 0
+        return 13
+    match QdbStorageCreate.create(&data_dir, &d"posts", &columns)
+        ErrorResultErr(_) => 14
+        ErrorResultOk(_) =>
+            dropped_again = QdbStorageWriter.drop_table(&data_dir, &d"posts", false)
+            if dropped_again.message.len() == 0
+                0
+            else
+                15
