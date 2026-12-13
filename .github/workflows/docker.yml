@@ -1,0 +1,43 @@
+name: Docker build and smoke test
+on:
+  pull_request:
+  push:
+    branches: [main, ci/docker-build-smoke]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with pinned SAL
+        run: docker build --progress=plain -t questdb-sal:ci .
+      - name: Verify packaged notices
+        run: |
+          docker run --rm --entrypoint /bin/sh questdb-sal:ci -ec '
+            test -x /usr/local/bin/questdb-sal
+            test -s /usr/share/doc/questdb-sal/LICENSE.txt
+            test -s /usr/share/doc/questdb-sal/NOTICE
+            test -s /usr/share/doc/questdb-sal/THIRD_PARTY_LICENSES.txt
+            test -s /usr/share/doc/questdb-sal/sal/LICENSE.txt
+            test -s /usr/share/doc/questdb-sal/sal/NOTICE
+            grep -q "LLVM Exceptions" /usr/share/doc/questdb-sal/sal/LICENSE.txt
+          '
+      - name: Start server and check health
+        run: |
+          docker run -d --name qdb-ci -p 127.0.0.1:19090:9000 questdb-sal:ci
+          for i in $(seq 1 60); do
+            if curl --fail --silent --show-error http://127.0.0.1:19090/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Container logs
+        if: always()
+        run: docker logs qdb-ci || true
+      - name: Cleanup
+        if: always()
+        run: docker rm -f qdb-ci || true
