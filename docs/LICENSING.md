@@ -6,6 +6,6 @@ Before distributing binaries, inventory linked components and include their appl
 
 ## SAL toolchain
 
-The pinned SAL revision b3860d00c400c8f81b8d9922c8689cbfd4382417 lacks a general LICENSE file. Confirm rights and licensing for compiler output, embedded runtime and standard library before redistribution; update the pin after the upstream license is clarified. Do not assume the compiler's license automatically applies to output. Verify the supported Sal.toml manifest schema before adding a license field.
+The Dockerfile pins SAL revision 2e1156c8b50bf5ed2ca2f69fde51e877679b207e, licensed under Apache-2.0 WITH LLVM-exception. The runtime and standard library are covered by that policy unless otherwise noted. The LLVM exception waives specific Apache section 4 conditions for qualifying embedded object code; it does not waive independent third-party obligations. The Docker image includes the SAL license and NOTICE directly from the actual checked-out toolchain. The default pinned revision's notices are also retained in third_party/sal/ for source and standalone distribution reference. For other SAL_REV values verify the applicable license and update the inventory. Verify the supported Sal.toml manifest schema before adding a license field. Build compatibility and full third-party inventory remain to be verified.
 
 The Rust benchmark helper also uses local questdb-rust crates; audit its dependency licenses if distributed.

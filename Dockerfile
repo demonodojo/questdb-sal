@@ -1,6 +1,6 @@
 FROM rust:1-trixie AS build
 
-ARG SAL_REV=b3860d00c400c8f81b8d9922c8689cbfd4382417
+ARG SAL_REV=2e1156c8b50bf5ed2ca2f69fde51e877679b207e
 ENV SAL_STD=/sal/std
 
 RUN apt-get update \
@@ -35,6 +35,7 @@ COPY docker/entrypoint.sh /usr/local/bin/qdb-sal-entrypoint
 RUN chmod 0755 /usr/local/bin/qdb-sal-entrypoint
 
 COPY LICENSE.txt NOTICE THIRD_PARTY_LICENSES.txt /usr/share/doc/questdb-sal/
+COPY --from=build /sal/LICENSE.txt /sal/NOTICE /usr/share/doc/questdb-sal/sal/
 
 USER qdb:qdb
 EXPOSE 9000
