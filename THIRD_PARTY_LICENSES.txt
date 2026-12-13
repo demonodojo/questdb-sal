@@ -1,3 +1,7 @@
-Third-party license inventory (pending verification; not a complete license bundle)
+Third-party license inventory (pending complete verification)
 
-The SAL standard library io is imported by the application. The Dockerfile pins SAL revision b3860d00c400c8f81b8d9922c8689cbfd4382417. Confirm rights and applicable license notices for embedded runtime/stdlib code before redistributing binaries. See docs/LICENSING.md.
+SAL compiler/runtime/standard library: Apache-2.0 WITH LLVM-exception, unless otherwise noted.
+Source: https://github.com/demonodojo/sal
+Default Docker revision: 2e1156c8b50bf5ed2ca2f69fde51e877679b207e
+License and notice: third_party/sal/LICENSE.txt and third_party/sal/NOTICE.
+The Docker image copies the license and notice from the actual checked-out SAL revision. Review other embedded dependencies and system libraries as applicable. See docs/LICENSING.md.
