@@ -1,0 +1,3 @@
+Third-party license inventory (pending verification; not a complete license bundle)
+
+The SAL standard library io is imported by the application. The Dockerfile pins SAL revision b3860d00c400c8f81b8d9922c8689cbfd4382417. Confirm rights and applicable license notices for embedded runtime/stdlib code before redistributing binaries. See docs/LICENSING.md.

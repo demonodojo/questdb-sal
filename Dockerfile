@@ -34,6 +34,8 @@ COPY --from=build /out/questdb-sal /usr/local/bin/questdb-sal
 COPY docker/entrypoint.sh /usr/local/bin/qdb-sal-entrypoint
 RUN chmod 0755 /usr/local/bin/qdb-sal-entrypoint
 
+COPY LICENSE.txt NOTICE THIRD_PARTY_LICENSES.txt /usr/share/doc/questdb-sal/
+
 USER qdb:qdb
 EXPOSE 9000
 VOLUME ["/data"]
