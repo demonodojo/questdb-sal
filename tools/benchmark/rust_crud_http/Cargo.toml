@@ -2,6 +2,7 @@
 name = "qdb-crud-http-bench"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 
 [dependencies]
 qdb-sql = { path = "../../../../questdb-rust/crates/qdb-sql" }

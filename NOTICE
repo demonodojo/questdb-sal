@@ -1,0 +1,16 @@
+questdb-sal
+
+Copyright (c) 2026 Jose Miguel Díez de la Lastra Jimeno
+for original contributions to this project.
+
+Unofficial SAL port of questdb-rust (https://github.com/demonodojo/questdb-rust), itself a port and reimplementation of QuestDB OSS 10.1.0.
+
+Original upstream: https://github.com/questdb/questdb
+QuestDB OSS 10.1.0 reference commit: e11c837f8a169b533540bd6fa57ef3d520b68ad9
+
+Applicable upstream copyright notices include:
+Copyright (c) 2014-2019 Appsicle
+Copyright (c) 2019-2026 QuestDB
+
+Licensed under the Apache License, Version 2.0. See LICENSE.txt.
+This project is unofficial and is not affiliated with or endorsed by QuestDB.
